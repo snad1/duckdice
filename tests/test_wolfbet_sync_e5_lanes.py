@@ -116,7 +116,7 @@ def test_main_bad_lane_exits_2(monkeypatch, capsys):
 def test_status_with_lane_reads_lane_state_file(monkeypatch):
     lane_state = dd.lane_path(dd.STATE_PATH, 2)
     seen = []
-    monkeypatch.setattr(dd, "cmd_status", lambda: seen.append(dd.STATE_PATH))
+    monkeypatch.setattr(dd, "cmd_status", lambda as_json=False: seen.append(dd.STATE_PATH))
     monkeypatch.setattr(sys, "argv", ["duckdice.py", "--status", "--lane", "2"])
     dd.main()
     assert seen == [lane_state]

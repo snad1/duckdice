@@ -1,0 +1,5 @@
+No config saved yet: run the wizard first.
+  Try: python3 duckdice.py --setup-only
+[exit 1]
+<no config>
+[signals []]

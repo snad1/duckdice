@@ -1,5 +1,22 @@
 # Changelog
 
+## CLI v1.21.0 - reads and config as JSON (2026-12-02)
+
+The dashboard reads duckdice through the same versioned documents as WolfBet. Without `--json` every output is unchanged except one new config-show row, `faucet`: snapshots of each command, taken before the change, still match byte for byte.
+
+- `--json` now works with `--status`, `--config-show`, `--analytics`, `--last-bets N`, `--session-bets ID`, `--config-schema` and `--config-set --dry-run`, as well as `--stats` and `--lanes-status`. Each prints one `{"v":1,...}` line on stdout. Schemas `duckdice-cli-{status,config-show,analytics,last-bets,session-bets,config-schema,config-dry-run}-v1` in the dashboard contracts, copied from WolfBet's; the bet rows are WolfBet's.
+- `--config-show` lists `faucet`, and its JSON always carries `config.faucet`. Faucet mode is service-wide: it never appears as a lane override, and it is not a `--config-set` key (the wizard and the `f` key set it), so `--config-schema` does not list it.
+- `--config-show --json` masks the API key (set or not, and its ends) and drops the user and password from the proxy and events URL. `--status --json` gives `state: null` for a lane that never ran.
+- Errors come as `{"v":1,"error":{"code","message"}}`: `state_unreadable` and `no_config` exit 1; `no_database`, `session_not_found` and `invalid_window` exit 0. A read with no database creates none.
+- `--config-schema` prints every key `--config-set` accepts: type, choices, clamp bounds, whether off is allowed, aliases, default, whether it reloads live, whether a lane can override it, and the lanes limits. The clamps in config-set read their bounds from the same table.
+- `--config-set ... --dry-run` validates like the real set and writes and signals nothing; with `--json` it prints the diff (base keys, lane overrides, live or restart, warnings). More than one lane while faucet mode is on is refused the same way in both, as `invalid_value`, exit 2. `--dry-run` works with `--config-set` only.
+- `--config-set` validates every pair before it writes anything. Before, lane pairs were saved even when a later base pair was refused; now a refused pair leaves the file and the running lanes untouched. Messages and exit codes are unchanged.
+- `--analytics` on a host with no database now says "No database found: run a session first." instead of creating an empty one.
+
+### Tests
+- `tests/test_cli_json_documents.py`: Rich snapshots of each read, each document valid against its schema with no secret in it, the seeded values, faucet in config-show and never a lane override, every error code and exit, fixture copies equal to the dashboard contracts (`CASINO_DASHBOARD_DIR` points at another dashboard checkout).
+- `tests/test_config_schema_dry_run.py`: snapshots of the real config-set (success and each refusal, faucet with lanes included), schema keys and flags against the config-set tables, choices, clamps and minimums, dry run writes nothing, the same error on the dry run and the real set, a refused pair after lane pairs writes nothing, faucet not settable and more lanes refused while it is on, the CLI by subprocess.
+
 ## CLI v1.20.0 - dashboard events (2026-12-02)
 
 duckdice can stream what it does to the dashboard's Redis, using the shared event publisher (`casino-shared[events]`). Off by default; with it off, `redis` is never imported and no thread starts.

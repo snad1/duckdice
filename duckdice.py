@@ -21,7 +21,7 @@ from shared.core.session_rules import (
 from shared.core.database import cleanup_old_bets, cleanup_live_bets
 from shared.core.diagnostics import percentile, benchmark_verdict
 from shared.core.net import validate_proxy, mask_proxy
-from shared.core.events import EventPublisher, validate_events_url
+from shared.core.events import EVENTS_URL_SCHEMES, EventPublisher, validate_events_url
 from shared.core.validation import finite_float
 try:
     import readline  # enables arrow keys, history, and line editing in input()
@@ -45,12 +45,13 @@ except ImportError:
     sys.exit(1)
 
 # ── Shared core imports (single source of truth) ─────────
-from shared.core.stats import stats_date_window, fmt_duration, sessions_time_span
+from shared.core.stats import (stats_date_window, fmt_duration, sessions_time_span,
+                               normalize_window_bound)
 # The lane registry, its writers and the vault client came with casino-shared 0.11.0; an
 # older install lacks them, so say how to fix it instead of a traceback.
 try:
     from shared.core.lanes import (
-        LANES_MAX, LANE_UNSET_VALUES, LANE_SPLIT_HELP,
+        LANES_MAX, LANE_UNSET_VALUES, LANE_SPLIT_HELP, LANE_SPLIT_MODES,
         lane_path, lanes_count, lane_split, lane_config,
         lane_overrides, split_budget_on, split_base_bet,
         check_lane_keys, lane_share, lane_equity, lane_budget_exceeded,
@@ -98,7 +99,7 @@ LOG_DIR      = os.environ.get("DUCKDICE_LOG_DIR",      os.path.expanduser("~/.du
 # A lane's restart or removal request for its next session end (.laneK for lanes 2+).
 DRAIN_PATH   = os.environ.get("DUCKDICE_DRAIN_PATH", os.path.expanduser("~/.duckdice_autobot.drain"))
 CTL_PATH     = os.environ.get("DUCKDICE_DUCKCTL", os.path.expanduser("~/.local/bin/duckctl"))
-VERSION      = "1.20.0"
+VERSION      = "1.21.0"
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
 # ── Daily rotating logger ──
@@ -1405,6 +1406,57 @@ _TWEAK_PARAMS = {
 _TWEAK_OFF_VALUES = (None, "", "off", "none", "0", "disable", "false", "no", "n")
 
 
+_URL_SCHEMES_PROXY = ("http", "https", "socks5")
+_CONFIG_VALUE_RULES = {
+    "bet_delay":              {"type": "number"},
+    "basebet_pct":            {"type": "number", "off_allowed": True},
+    "streak_delay_loss":      {"type": "string", "format": "N:X", "off_allowed": True},
+    "streak_delay_win":       {"type": "string", "format": "N:X", "off_allowed": True},
+    "streak_delay_bets":      {"type": "string", "format": "N:X", "off_allowed": True},
+    "streakbet_loss":         {"type": "string", "format": "N:X", "off_allowed": True},
+    "max_profit":             {"type": "number", "off_allowed": True},
+    "max_loss":               {"type": "number", "off_allowed": True},
+    "max_bets":               {"type": "integer", "off_allowed": True},
+    "max_wins":               {"type": "integer", "off_allowed": True},
+    "stop_on_balance":        {"type": "number", "off_allowed": True},
+    "milestone_bets":         {"type": "integer", "off_allowed": True},
+    "milestone_wins":         {"type": "integer", "off_allowed": True},
+    "milestone_losses":       {"type": "integer", "off_allowed": True},
+    "milestone_profit":       {"type": "number", "off_allowed": True},
+    "profit_increment":       {"type": "number", "off_allowed": True},
+    "profit_threshold":       {"type": "number", "off_allowed": True},
+    "profit_increment_scope": {"type": "string", "choices": tuple(PROFIT_INCREMENT_SCOPES)},
+    "recurring":              {"type": "boolean"},
+    "recurring_delay":        {"type": "number", "min": 0, "max": RECURRING_DELAY_MAX,
+                               "clamps": True, "off_allowed": True},
+    "streak_reset_losses":    {"type": "integer", "min": 1, "off_allowed": True},
+    "streak_reset_delay":     {"type": "number", "min": 0, "max": RECURRING_DELAY_MAX,
+                               "clamps": True, "off_allowed": True},
+    # base_bet > 0 and multiplier > 1 are exclusive bounds, so they carry no min.
+    "base_bet":               {"type": "number"},
+    "multiplier":             {"type": "number"},
+    "loss_mult":              {"type": "number"},
+    "win_mult":               {"type": "number"},
+    "proxy":                  {"type": "string", "format": "url", "schemes": _URL_SCHEMES_PROXY,
+                               "off_allowed": True},
+    "purge_days":             {"type": "integer", "min": 1, "max": 30, "clamps": True,
+                               "off_allowed": True},
+    "db_write_mode":          {"type": "string", "choices": ("async", "sync")},
+    "events_enabled":         {"type": "boolean"},
+    "events_url":             {"type": "string", "format": "url", "schemes": EVENTS_URL_SCHEMES,
+                               "off_allowed": True},
+    "currency":               {"type": "string", "choices": tuple(CURRENCIES)},
+    "key_ref":                {"type": "string", "format": "vault_id"},
+    "proxy_ref":              {"type": "string", "format": "vault_id", "off_allowed": True},
+}
+
+
+def _rule_bounds(key: str) -> tuple:
+    """(min, max) of a clamped config key, as _apply_mutation clamps it."""
+    rule = _CONFIG_VALUE_RULES[key]
+    return rule["min"], rule["max"]
+
+
 def _apply_mutation(changes: dict) -> list:
     """Apply {param: value} to state; return status lines. Raises ValueError on bad input.
 
@@ -1521,7 +1573,7 @@ def _apply_mutation(changes: dict) -> list:
                     raw = float(v)
                 except (TypeError, ValueError):
                     raise ValueError(f"{attr} must be a number 0-{RECURRING_DELAY_MAX}, got {v!r}")
-                setattr(state, attr, _clamped(attr, raw, 0, RECURRING_DELAY_MAX))
+                setattr(state, attr, _clamped(attr, raw, *_rule_bounds(attr)))
             val = getattr(state, attr)
             msgs.append(f"{label}: {val:.0f}s" if val > 0 else f"{label}: off")
 
@@ -1579,7 +1631,7 @@ def _apply_mutation(changes: dict) -> list:
                 raw = float(v)
             except (TypeError, ValueError):
                 raise ValueError(f"purge_days must be an integer 1-30, got {v!r}")
-            state.purge_days = int(_clamped("purge_days", raw, 1, 30))
+            state.purge_days = int(_clamped("purge_days", raw, *_rule_bounds("purge_days")))
         msgs.append(f"Purge days: {state.purge_days}")
 
     if "db_write_mode" in changes:
@@ -4858,6 +4910,34 @@ def _stats_json(since: str = None, until: str = None, lane: int = None, before: 
     _print_json({"sessions": [dict(zip(_STATS_JSON_COLS, r)) for r in rows]})
 
 
+class _CliError(Exception):
+    """Empty or failed state of a command: a stable code, the message, its Rich style,
+    an optional hint line and the exit code (None keeps 0), as WolfBet reports them."""
+
+    def __init__(self, code: str, message: str, style: str = "yellow",
+                 hint: Optional[str] = None, exit_code: Optional[int] = None):
+        super().__init__(message)
+        self.code, self.message, self.style = code, message, style
+        self.hint, self.exit_code = hint, exit_code
+
+
+def _cli_report(err: _CliError, as_json: bool) -> None:
+    """Print a command's empty or failed state, as JSON or Rich."""
+    if as_json:
+        _json_error(err.code, err.message)
+    else:
+        console.print(f"[{err.style}]{escape(err.message)}[/]")
+        if err.hint:
+            console.print(f"[dim]{err.hint}[/]")
+
+
+def _cli_fail(err: _CliError, as_json: bool) -> None:
+    """Report a command's empty or failed state, then exit with its code."""
+    _cli_report(err, as_json)
+    if err.exit_code is not None:
+        sys.exit(err.exit_code)
+
+
 def cmd_lanes_status(as_json: bool = False):
     """v1.10.0 (WolfBet v2.35.0): one row per lane + totals. No Pace column:
     DuckDice sends no rate-limit quota headers (no soft pacing)."""
@@ -4962,25 +5042,41 @@ def cmd_events_check() -> None:
         console.print(f"  Events: Redis unreachable at {shown} ({type(e).__name__})")
 
 
-def cmd_status():
+def _status_data() -> dict:
+    """This lane's state file as the daemon wrote it, and whether its pid is alive; a lane with
+    no state file yet is simply not running."""
     if not os.path.exists(STATE_PATH):
-        console.print("[yellow]No running session found.[/]")
-        sys.exit(0)
+        return {"running": False, "state": None}
     try:
         with open(STATE_PATH) as f:
             d = json.load(f)
     except Exception:
-        console.print("[red]Could not read state file.[/]")
-        sys.exit(1)
-
-    pid = d.get("pid")
+        raise _CliError("state_unreadable", "Could not read state file.",
+                        style="red", exit_code=1) from None
     alive = False
+    pid = d.get("pid")
     if pid:
         try:
             os.kill(pid, 0)
             alive = True
         except OSError:
             pass
+    return {"running": alive, "state": d}
+
+
+def cmd_status(as_json: bool = False):
+    try:
+        data = _status_data()
+    except _CliError as e:
+        _cli_fail(e, as_json)
+        return
+    if as_json:
+        _print_json(data)
+        return
+    if data["state"] is None:
+        console.print("[yellow]No running session found.[/]")
+        sys.exit(0)
+    d, alive = data["state"], data["running"]
 
     status = "[bold green]RUNNING[/]" if alive else "[bold red]STOPPED[/]"
     p = d.get("profit", 0)
@@ -5359,9 +5455,10 @@ def _analytics_lifetime(where: str = "", params=()) -> dict:
     return d
 
 
-def _analytics_group(key_sql: str, where: str = "", params=(),
+def _analytics_group(key_sql: str, key_name: str, where: str = "", params=(),
                      order: str = "profit DESC") -> list:
-    """Aggregate sessions grouped by key_sql (game / strategy / lane)."""
+    """Aggregate sessions grouped by key_sql, the group named `key_name` (game / strategy /
+    lane) as in WolfBet's documents."""
     conn = _db_conn()
     try:
         rows = conn.execute(f"""
@@ -5372,24 +5469,24 @@ def _analytics_group(key_sql: str, where: str = "", params=(),
         """, tuple(params)).fetchall()
     finally:
         conn.close()
-    return [dict(zip(("key",) + _AGG_COLS, r)) for r in rows]
+    return [dict(zip((key_name,) + _AGG_COLS, r)) for r in rows]
 
 
 def _analytics_by_game(where: str = "", params=()) -> list:
-    rows = _analytics_group("COALESCE(game, 'dice')", where, params, "6 DESC")
+    rows = _analytics_group("COALESCE(game, 'dice')", "game", where, params, "6 DESC")
     for r in rows:
-        r["key"] = str(r["key"]).title()
+        r["game"] = str(r["game"]).title()
     return rows
 
 
 def _analytics_by_strategy(where: str = "", params=()) -> list:
-    return _analytics_group("COALESCE(strategy, '?')", where, params, "6 DESC")
+    return _analytics_group("COALESCE(strategy, '?')", "strategy", where, params, "6 DESC")
 
 
 def _analytics_by_lane(where: str = "", params=()) -> list:
-    rows = _analytics_group("COALESCE(lane, 1)", where, params, "k")
+    rows = _analytics_group("COALESCE(lane, 1)", "lane", where, params, "k")
     for r in rows:
-        r["key"] = f"Lane {r['key']}"
+        r["lane"] = f"Lane {r['lane']}"
     return rows
 
 
@@ -5420,7 +5517,7 @@ def _analytics_top_sessions(order: str = "profit_desc", limit: int = 5,
     return out
 
 
-def _print_analytics_table(title: str, rows: list, key_label: str):
+def _print_analytics_table(title: str, rows: list, key_attr: str, key_label: str):
     if not rows:
         return
     t = Table(title=title, box=box.SIMPLE, expand=True)
@@ -5434,7 +5531,7 @@ def _print_analytics_table(title: str, rows: list, key_label: str):
         wr = f"{r['wins']/r['bets']*100:.1f}%" if r['bets'] > 0 else "-"
         pc = 'green' if r['profit'] >= 0 else 'red'
         ps = '+' if r['profit'] >= 0 else ''
-        t.add_row(str(r['key']), f"{r['sessions']:,}", f"{r['bets']:,}",
+        t.add_row(str(r[key_attr]), f"{r['sessions']:,}", f"{r['bets']:,}",
                   wr, f"[{pc}]{ps}{r['profit']:.8f}[/]", f"{r['wagered']:.8f}")
     console.print(t)
 
@@ -5462,17 +5559,65 @@ def _print_top_sessions_table(title: str, rows: list):
     console.print(t)
 
 
-def cmd_analytics(since: str = None, until: str = None, lane: int = None):
-    """Aggregates over saved sessions, optionally windowed by started_at / lane."""
+def _json_window(since, until, lane) -> dict:
+    return {"since": normalize_window_bound(since), "until": normalize_window_bound(until),
+            "lane": int(lane) if lane else None}
+
+
+def _span_dict(first, last, span_sec, bet_sec) -> dict:
+    return {"first": first.isoformat() if first else None,
+            "last": last.isoformat() if last else None,
+            "span_sec": span_sec, "bet_sec": bet_sec}
+
+
+def _span_range(span: dict) -> tuple:
+    """(first, last) datetimes back from a _span_dict, for the Rich renderer."""
+    if not span["first"]:
+        return None, None
+    return datetime.fromisoformat(span["first"]), datetime.fromisoformat(span["last"])
+
+
+def _analytics_data(since: str = None, until: str = None, lane: int = None) -> dict:
+    """Aggregates over the sessions in the window: totals, time span, by game / strategy /
+    lane, top 5 each way."""
     if not os.path.exists(DB_PATH):
-        console.print("[yellow]No database found: run a session first.[/]")
+        raise _CliError("no_database", "No database found: run a session first.")
+    init_db()
+    try:
+        if lane is not None:
+            _check_lane_id(lane)
+        where, wparams, _ = stats_date_window(since, until, lane)
+    except ValueError as e:
+        raise _CliError("invalid_window", str(e), style="red") from None
+    conn = _db_conn()
+    try:
+        span = _span_dict(*sessions_time_span(conn, where, wparams))
+    finally:
+        conn.close()
+    return {
+        "window": _json_window(since, until, lane),
+        "lifetime": _analytics_lifetime(where, wparams),
+        "span": span,
+        "by_game": _analytics_by_game(where, wparams),
+        "by_strategy": _analytics_by_strategy(where, wparams),
+        "by_lane": _analytics_by_lane(where, wparams),
+        "top_best": _analytics_top_sessions("profit_desc", 5, where, wparams),
+        "top_worst": _analytics_top_sessions("profit_asc", 5, where, wparams),
+    }
+
+
+def cmd_analytics(since: str = None, until: str = None, lane: int = None, as_json: bool = False):
+    """Aggregates over saved sessions, optionally windowed by started_at / lane."""
+    try:
+        data = _analytics_data(since, until, lane)
+    except _CliError as e:
+        _cli_fail(e, as_json)
         return
-    init_db()   # migrate old DBs (sessions.lane) before querying
-    window = _window_or_error(since, until, lane)
-    if window is None:
+    if as_json:
+        _print_json(data)
         return
-    where, wparams, wlabel = window
-    lifetime = _analytics_lifetime(where, wparams)
+    wlabel = stats_date_window(since, until, lane)[2]
+    lifetime = data["lifetime"]
     if lifetime["sessions_total"] == 0:
         console.print("[yellow]No sessions in the DB yet: run a session first.[/]")
         return
@@ -5488,11 +5633,8 @@ def cmd_analytics(since: str = None, until: str = None, lane: int = None):
     ps = '+' if p >= 0 else ''
     grid = Table.grid(padding=(0, 2))
     grid.add_row("Total sessions:", f"{lifetime['sessions_total']:,}")
-    conn = _db_conn()
-    try:
-        a_first, a_last, a_span, a_bet = sessions_time_span(conn, where, wparams)
-    finally:
-        conn.close()
+    a_first, a_last = _span_range(data["span"])
+    a_span, a_bet = data["span"]["span_sec"], data["span"]["bet_sec"]
     if a_first:
         grid.add_row("Time range:", f"{a_first.isoformat(' ', 'seconds')} → "
                                     f"{a_last.isoformat(' ', 'seconds')}")
@@ -5508,33 +5650,50 @@ def cmd_analytics(since: str = None, until: str = None, lane: int = None):
     grid.add_row("Worst session:",      f"{lifetime['worst_profit']:.8f}")
     console.print(Panel(grid, title="[bold]💰 Overall[/]", border_style=pc))
 
-    _print_analytics_table("[bold]🎲 By game[/]",     _analytics_by_game(where, wparams),     "Game")
-    _print_analytics_table("[bold]🎯 By strategy[/]", _analytics_by_strategy(where, wparams), "Strategy")
-    by_lane = _analytics_by_lane(where, wparams)
-    if len(by_lane) > 1:
-        _print_analytics_table("[bold]🛣 By lane[/]", by_lane, "Lane")
+    _print_analytics_table("[bold]🎲 By game[/]", data["by_game"], "game", "Game")
+    _print_analytics_table("[bold]🎯 By strategy[/]", data["by_strategy"], "strategy", "Strategy")
+    if len(data["by_lane"]) > 1:
+        _print_analytics_table("[bold]🛣 By lane[/]", data["by_lane"], "lane", "Lane")
 
-    _print_top_sessions_table("[bold]🏆 Top 5 best sessions[/]",
-                              _analytics_top_sessions("profit_desc", 5, where, wparams))
-    _print_top_sessions_table("[bold]🔻 Top 5 worst sessions[/]",
-                              _analytics_top_sessions("profit_asc", 5, where, wparams))
+    _print_top_sessions_table("[bold]🏆 Top 5 best sessions[/]", data["top_best"])
+    _print_top_sessions_table("[bold]🔻 Top 5 worst sessions[/]", data["top_worst"])
 
     console.print("\n[dim]  Use --stats for recent 20 sessions in detail, "
                   "or --session-bets ID to drill into one.[/]\n")
 
 
-def cmd_last_bets(n: int):
-    """Show last N bets from database."""
+_LAST_BETS_COLS = ("id", "session_id", "timestamp", "amount", "result_value", "state",
+                   "profit", "balance_after")
+
+
+def _last_bets_data(n: int) -> dict:
+    """The newest N bets across all sessions, newest first."""
     if not os.path.exists(DB_PATH):
-        console.print("[yellow]No database found.[/]")
-        return
+        raise _CliError("no_database", "No database found.")
+    init_db()
     conn = _db_conn()
-    rows = conn.execute("""
-        SELECT b.id, b.session_id, substr(b.timestamp,1,19) AS dt,
-               b.amount, b.result_value, b.state, b.profit, b.balance_after
-        FROM bets b ORDER BY b.id DESC LIMIT ?
-    """, (n,)).fetchall()
-    conn.close()
+    try:
+        rows = conn.execute("""
+            SELECT b.id, b.session_id, substr(b.timestamp,1,19),
+                   b.amount, b.result_value, b.state, b.profit, b.balance_after
+            FROM bets b ORDER BY b.id DESC LIMIT ?
+        """, (n,)).fetchall()
+    finally:
+        conn.close()
+    return {"bets": [dict(zip(_LAST_BETS_COLS, r)) for r in rows]}
+
+
+def cmd_last_bets(n: int, as_json: bool = False):
+    """Show last N bets from database."""
+    try:
+        data = _last_bets_data(n)
+    except _CliError as e:
+        _cli_fail(e, as_json)
+        return
+    if as_json:
+        _print_json(data)
+        return
+    rows = [tuple(b[c] for c in _LAST_BETS_COLS) for b in data["bets"]]
 
     if not rows:
         console.print("[yellow]No bets found.[/]")
@@ -5594,37 +5753,76 @@ def _compute_streak_distribution(conn, session_id: int) -> dict:
     return dist
 
 
-def cmd_session_bets(session_id: int):
-    """Show full detailed stats and bets for a specific session."""
+_SESSION_BETS_COLS = ("id", "started_at", "ended_at", "currency", "strategy", "base_bet",
+                      "multiplier", "total_bets", "wins", "losses", "profit", "wagered",
+                      "start_balance", "end_balance", "max_win_streak", "max_loss_streak",
+                      "highest_balance", "lowest_balance", "highest_win", "biggest_loss",
+                      "bets_per_minute", "bets_per_second", "peak_bps", "low_bps",
+                      "peak_bpm", "low_bpm")
+_SESSION_BET_ROW_COLS = ("id", "time", "amount", "result_value", "state", "profit",
+                         "balance_after")
+
+
+def _session_uptime_sec(started, ended):
+    """Seconds from started_at to ended_at (to now while running), or None when unparseable."""
+    try:
+        t0 = datetime.fromisoformat(started) if started else None
+        t1 = datetime.fromisoformat(ended) if ended else datetime.now()
+        return int((t1 - t0).total_seconds()) if t0 else None
+    except Exception:
+        return None
+
+
+def _session_bets_data(session_id: int) -> dict:
+    """One session's row, its uptime, its win and loss streak lengths, and its last 50 bets."""
     if not os.path.exists(DB_PATH):
-        console.print("[yellow]No database found.[/]")
-        return
+        raise _CliError("no_database", "No database found.")
+    init_db()
     conn = _db_conn()
-
-    # session info: fetch all columns
-    sess = conn.execute("""
-        SELECT id, started_at, ended_at,
-               UPPER(currency), strategy, base_bet, multiplier,
-               total_bets, wins, losses, profit, wagered,
-               start_balance, end_balance,
-               max_win_streak, max_loss_streak,
-               COALESCE(highest_balance, 0), COALESCE(lowest_balance, 0),
-               COALESCE(highest_win, 0), COALESCE(biggest_loss, 0),
-               COALESCE(bets_per_minute, 0), COALESCE(bets_per_second, 0),
-               COALESCE(peak_bps, 0), COALESCE(low_bps, 0),
-               COALESCE(peak_bpm, 0), COALESCE(low_bpm, 0)
-        FROM sessions WHERE id = ?
-    """, (session_id,)).fetchone()
-
-    if not sess:
-        console.print(f"[red]Session #{session_id} not found.[/]")
+    try:
+        sess = conn.execute("""
+            SELECT id, started_at, ended_at, UPPER(currency), strategy, base_bet, multiplier,
+                   total_bets, wins, losses, profit, wagered,
+                   start_balance, end_balance,
+                   max_win_streak, max_loss_streak,
+                   COALESCE(highest_balance, 0), COALESCE(lowest_balance, 0),
+                   COALESCE(highest_win, 0), COALESCE(biggest_loss, 0),
+                   COALESCE(bets_per_minute, 0), COALESCE(bets_per_second, 0),
+                   COALESCE(peak_bps, 0), COALESCE(low_bps, 0),
+                   COALESCE(peak_bpm, 0), COALESCE(low_bpm, 0)
+            FROM sessions WHERE id = ?
+        """, (session_id,)).fetchone()
+        if not sess:
+            raise _CliError("session_not_found", f"Session #{session_id} not found.", style="red")
+        streaks = _compute_streak_distribution(conn, session_id)
+        bets = conn.execute("""
+            SELECT id, substr(timestamp,12,8), amount, result_value, state, profit, balance_after
+            FROM bets WHERE session_id = ? ORDER BY id DESC LIMIT 50
+        """, (session_id,)).fetchall()
+    finally:
         conn.close()
-        return
+    session = dict(zip(_SESSION_BETS_COLS, sess))
+    return {"session": session,
+            "uptime_sec": _session_uptime_sec(session["started_at"], session["ended_at"]),
+            "streaks": streaks,
+            "bets": [dict(zip(_SESSION_BET_ROW_COLS, r)) for r in bets]}
 
+
+def cmd_session_bets(session_id: int, as_json: bool = False):
+    """Show full detailed stats and bets for a specific session."""
+    try:
+        data = _session_bets_data(session_id)
+    except _CliError as e:
+        _cli_fail(e, as_json)
+        return
+    if as_json:
+        _print_json(data)
+        return
     sid, started, ended, cur, strat, base, mult, bets, wins, losses, \
         profit, wagered, start_bal, end_bal, mws, mls, \
         hi_bal, lo_bal, hi_win, big_loss, \
-        bpm, bps, s_pk_bps, s_lw_bps, s_pk_bpm, s_lw_bpm = sess
+        bpm, bps, s_pk_bps, s_lw_bps, s_pk_bpm, s_lw_bpm = (
+            data["session"][c] for c in _SESSION_BETS_COLS)
 
     # safe defaults
     bets = bets or 0; wins = wins or 0; losses = losses or 0
@@ -5644,18 +5842,11 @@ def cmd_session_bets(session_id: int):
     avg_c = "green" if avg_pnl >= 0 else "red"
     avg_s = "+" if avg_pnl >= 0 else ""
 
-    # compute uptime
     uptime_str = "-"
-    try:
-        t0 = datetime.fromisoformat(started) if started else None
-        t1 = datetime.fromisoformat(ended) if ended else datetime.now()
-        if t0:
-            delta = int((t1 - t0).total_seconds())
-            h, rem = divmod(max(delta, 0), 3600)
-            m, s = divmod(rem, 60)
-            uptime_str = f"{h}h {m}m {s}s"
-    except Exception:
-        pass
+    if data["uptime_sec"] is not None:
+        h, rem = divmod(max(data["uptime_sec"], 0), 3600)
+        m, s = divmod(rem, 60)
+        uptime_str = f"{h}h {m}m {s}s"
 
     console.print(Rule(f"[bold cyan]Session #{sid}: Full Stats[/]"))
     console.print(f"  [dim]Started:[/]       {(started or '?').replace('T', ' ')}")
@@ -5678,7 +5869,7 @@ def cmd_session_bets(session_id: int):
     console.print()
     console.print(Rule("[bold cyan]Streak Distribution[/]"))
 
-    dist = _compute_streak_distribution(conn, session_id)
+    dist = data["streaks"]
 
     # Loss streaks
     loss_dist = dist["loss"]
@@ -5719,11 +5910,7 @@ def cmd_session_bets(session_id: int):
         console.print("  [dim]No win streaks recorded[/]")
 
     # ── Recent Bets ──────────────────────────────────
-    rows = conn.execute("""
-        SELECT id, substr(timestamp,12,8), amount, result_value, state, profit, balance_after
-        FROM bets WHERE session_id = ? ORDER BY id DESC LIMIT 50
-    """, (session_id,)).fetchall()
-    conn.close()
+    rows = [tuple(b[c] for c in _SESSION_BET_ROW_COLS) for b in data["bets"]]
 
     if rows:
         console.print()
@@ -5797,6 +5984,7 @@ _CONFIG_SHOW_FIELDS = [
     ("db_write_mode",         "Bet DB writer: async (default, batched) or sync (per-bet commit)"),
     ("events_enabled",        "Send bets, status and lifecycle events to Redis for the dashboard"),
     ("events_url",            "Redis URL for events (set via config-set or DUCKDICE_EVENTS_URL)"),
+    ("faucet",                "Faucet mode: bet the free faucet balance (one lane only)"),
     ("custom_rules_text",     "Rule-Based custom rules (JSON per line)"),
 ]
 
@@ -5824,12 +6012,81 @@ def _fmt_config_value(field: str, val) -> str:
     return str(val)
 
 
-def cmd_config_show():
-    """Print the saved config as a table. No wizard, no side effects."""
+def _config_show_value(field: str, val):
+    """A config value for JSON: credentials masked, streak pairs as lists, the rest as saved."""
+    if field == "proxy":
+        return mask_proxy(val) if val else None
+    if field == "events_url":
+        return _redact_url(val) if val else None
+    if isinstance(val, tuple):
+        return list(val)
+    return val
+
+
+def _pending_restarts() -> dict:
+    """Each running lane's saved changes it picks up only on a restart: {lane: [{key, running, saved}]}."""
+    pending = {}
+    for lane, d, alive in _read_lane_states():
+        rows = (d or {}).get("pending_restart") or {}
+        if alive and isinstance(rows, dict) and rows:
+            pending[str(lane)] = [{"key": k, "running": v[0], "saved": v[1]}
+                                  for k, v in sorted(rows.items())
+                                  if isinstance(v, list) and len(v) == 2]
+    return pending
+
+
+def _lane_rollout() -> dict:
+    """Which code each running lane runs during an update: {lane: new | waiting for session end | old}."""
+    return {str(lane): _lane_code(lane, d) for lane, d, alive in _read_lane_states() if alive}
+
+
+def _config_show_data() -> dict:
+    """Saved config (secrets masked), the running daemon's live base bet, lanes and the file's
+    metadata. The API key only says whether it is set, and its ends."""
     if not load_config():
-        console.print("[yellow]No config saved yet: run the wizard first.[/]")
-        console.print("[dim]  Try: python3 duckdice.py --setup-only[/]")
-        sys.exit(1)
+        raise _CliError("no_config", "No config saved yet: run the wizard first.",
+                        hint="  Try: python3 duckdice.py --setup-only", exit_code=1)
+    config = {field: _config_show_value(field, getattr(state, field, None))
+              for field, _ in _CONFIG_SHOW_FIELDS}
+    live = _monitor_read_state()
+    if not (live and _monitor_get_pid(live)):
+        live = None
+    raw = _read_config_raw() or {}
+    overrides = {}
+    for lane in sorted(lane_registry(raw)):
+        ov = lane_overrides(raw, lane, _LANE_FORBIDDEN_KEYS)
+        if ov:
+            overrides[str(lane)] = {k: _config_show_value(k, v) for k, v in sorted(ov.items())}
+    try:
+        st = os.stat(CONFIG_PATH)
+        config_file = {"path": CONFIG_PATH, "mode": oct(st.st_mode & 0o777), "size": st.st_size}
+    except OSError:
+        config_file = None
+    return {
+        "api_key": {"set": bool(state.api_key), "masked": _mask_key(state.api_key)},
+        "config": config,
+        "live_base_bet": (float(live["base_bet"])
+                          if live and live.get("base_bet") is not None else None),
+        "run_bumps": int(live.get("run_bumps") or 0) if live else None,
+        "lanes": lanes_count(raw),
+        "lane_split": lane_split(raw),
+        "lane_overrides": overrides,
+        "pending": _pending_restarts(),
+        "rollout": _lane_rollout(),
+        "config_file": config_file,
+    }
+
+
+def cmd_config_show(as_json: bool = False):
+    """Print the saved config, or the same as one JSON document. No wizard, no side effects."""
+    try:
+        data = _config_show_data()
+    except _CliError as e:
+        _cli_fail(e, as_json)
+        return
+    if as_json:
+        _print_json(data)
+        return
     tbl = Table(title="DuckDice AutoBot: Current Config",
                 title_style="bold cyan", show_lines=False)
     tbl.add_column("Field",       style="bold yellow", no_wrap=True)
@@ -5894,11 +6151,52 @@ def _parse_config_set_pairs(pairs: list) -> dict:
     return out
 
 
-def cmd_config_set(pairs: list):
-    """Apply KEY=VALUE to the saved config, then restart the lanes whose account changed."""
+# Help for the settable keys --config-show does not list.
+_SCHEMA_HELP = {
+    "key_ref":   "Vault key this lane bets with (restart to apply)",
+    "proxy_ref": "Vault proxy this lane uses, off for none (restart to apply)",
+}
+
+
+def _config_schema_data() -> dict:
+    """Every key --config-set accepts: value rule, aliases, default, live reload, lane override, help."""
+    defaults = BotState()
+    aliases = {}
+    for alias, key in _TWEAK_ALIAS.items():
+        aliases.setdefault(key, []).append(alias)
+    helps = {**dict(_CONFIG_SHOW_FIELDS), **_SCHEMA_HELP}
+    keys = []
+    for key in sorted(_TWEAK_PARAMS):
+        entry = {"key": key,
+                 "off_allowed": False,
+                 **_CONFIG_VALUE_RULES[key],
+                 "aliases": sorted(aliases.get(key, [])),
+                 "default": _config_show_value(key, getattr(defaults, key, None)),
+                 "live_reload": key in _LIVE_RELOAD_KEYS,
+                 "lane_overridable": key not in _LANE_FORBIDDEN_KEYS,
+                 "restart": _SETTINGS[key][0],
+                 "help": helps[key]}
+        for name in ("choices", "schemes"):
+            if name in entry:
+                entry[name] = list(entry[name])
+        keys.append(entry)
+    return {"keys": keys,
+            "lanes": {"count": {"min": 1, "max": lanes_max(_read_config_raw() or {})},
+                      "split": {"choices": list(LANE_SPLIT_MODES)},
+                      "override_lanes": {"min": 2, "max": LANE_ID_MAX},
+                      "unset_values": list(LANE_UNSET_VALUES)}}
+
+
+def cmd_config_set(pairs: list, dry_run: bool = False, as_json: bool = False) -> int:
+    """Apply KEY=VALUE to the saved config, then restart the lanes whose account changed.
+    A refused pair exits with its code; nothing is written."""
     before = _lane_accounts(_read_config_raw() or {})
-    _config_set_write(pairs)
-    _restart_changed_lanes(before, _lane_accounts(_read_config_raw() or {}))
+    rc = _config_set_write(pairs, dry_run, as_json)
+    if rc:
+        sys.exit(rc)
+    if not dry_run:
+        _restart_changed_lanes(before, _lane_accounts(_read_config_raw() or {}))
+    return 0
 
 
 def _lane_accounts(raw: dict) -> dict:
@@ -5950,52 +6248,138 @@ def _restart_changed_lanes(before: dict, after: dict) -> None:
             console.print(f"[yellow]Restart lane {lane} to apply: [cyan]duckctl restart {lane}[/][/]")
 
 
-def _config_set_write(pairs: list):
-    """Apply KEY=VALUE pairs to the saved config, save it, then SIGHUP a running daemon."""
+def _config_set_plan(pairs: list) -> dict:
+    """Validate every --config-set pair and work out the result, writing and signalling nothing.
+
+    Lane pairs are checked first and the base pairs last, the order the writes happen in, so
+    state ends up holding the new base config. Returns {"lanes": _plan_lane_changes result or
+    None, "parsed", "old", "before", "msgs"}. Raises _CliError with the message and exit code
+    the command has always used.
+    """
     for p in pairs:
         key = p.split("=", 1)[0].strip().lower()
         if key.split(".", 1)[-1] == "api_key":
-            console.print("[red]Refusing to write api_key via --config-set.[/]")
-            console.print("[dim]  Add it to the host vault with: duckctl key add ID "
-                          "(hidden prompt, never in shell history / process args).[/]")
-            sys.exit(2)
+            raise _CliError("api_key_refused", "Refusing to write api_key via --config-set.",
+                            style="red", exit_code=2,
+                            hint="  Add it to the host vault with: duckctl key add ID "
+                                 "(hidden prompt, never in shell history / process args).")
     # lanes=N, lanes_max=N, lane_split=MODE, laneK.name=NAME and laneK.key=value write the
     # lane registry directly.
     try:
         pairs, per_lane, block = split_registry_pairs(pairs)
     except ValueError as e:
-        console.print(f"[red]Invalid --config-set argument:[/] {e}")
-        sys.exit(2)
+        raise _CliError("invalid_argument", f"Invalid --config-set argument: {e}",
+                        style="red", exit_code=2) from None
+    plan = {"lanes": None, "parsed": {}, "old": {}, "before": {}, "msgs": []}
     if per_lane or block:
-        rc = _cmd_config_set_lanes(per_lane, block)
-        if rc:
-            sys.exit(rc)
+        plan["lanes"] = _plan_lane_changes(per_lane, block)
         if not pairs:
-            return
+            return plan
     try:
         parsed = _parse_config_set_pairs(pairs)
     except ValueError as e:
-        console.print(f"[red]Invalid --config-set argument:[/] {e}")
-        sys.exit(2)
+        raise _CliError("invalid_argument", f"Invalid --config-set argument: {e}",
+                        style="red", exit_code=2) from None
     if not load_config():
-        console.print("[yellow]No config saved yet: run the wizard first.[/]")
-        console.print("[dim]  Try: python3 duckdice.py --setup-only[/]")
-        sys.exit(1)
-
-    old = {k: getattr(state, k, None) for k in parsed}
+        raise _CliError("no_config", "No config saved yet: run the wizard first.",
+                        hint="  Try: python3 duckdice.py --setup-only", exit_code=1)
+    keys = list(_CONFIG_KEYS) + list(_STREAK_TUPLE_KEYS)
+    plan["before"] = {k: getattr(state, k, None) for k in keys}
+    plan["old"] = {k: getattr(state, k, None) for k in parsed}
     try:
-        mutation_msgs = _apply_mutation(parsed) or []
+        plan["msgs"] = _apply_mutation(parsed) or []
     except ValueError as e:
-        console.print(f"[red]Mutation failed:[/] {e}")
-        sys.exit(2)
+        raise _CliError("invalid_value", f"Mutation failed: {e}", style="red",
+                        exit_code=2) from None
+    plan["parsed"] = parsed
+    return plan
+
+
+def _dry_run_value(key: str, value):
+    if key in _STREAK_TUPLE_KEYS and isinstance(value, str):
+        value = parse_streak_delay(value)
+    return _config_show_value(key, value)
+
+
+def _config_dry_run_data(plan: dict) -> dict:
+    """The diff a config-set would write: base keys (given and derived), lane overrides, warnings.
+
+    A lane entry with removed=True drops the override, so the lane uses the base value again.
+    """
+    def entry(key, old, new):
+        return {"key": key, "old": _dry_run_value(key, old), "new": _dry_run_value(key, new),
+                "apply": "live" if key in _LIVE_RELOAD_KEYS or key == "name" else "restart"}
+
+    base, lanes, warnings = [], {}, []
+    lane_plan = plan["lanes"] or {}
+    for c in lane_plan.get("changes", []):
+        if c["lane"] is None:
+            # Count and bet shares change without a restart; budget shares wait for each lane's.
+            budget = c["key"] == "lane_split" and bool({c["old"], c["new"]} & {"budget", "both"})
+            base.append({**entry(c["key"], c["old"], c["new"]),
+                         "apply": "restart" if budget else "live"})
+        else:
+            lanes.setdefault(str(c["lane"]), []).append(
+                {**entry(c["key"], c["old"], c["new"]), "removed": c["removed"]})
+    if plan["parsed"]:
+        for k in plan["parsed"]:
+            base.append(entry(k, plan["old"][k], getattr(state, k, None)))
+        for k, v in plan["before"].items():
+            if k not in plan["parsed"] and getattr(state, k, None) != v:
+                base.append(entry(k, v, getattr(state, k, None)))
+    if (any(c["lane"] is None for c in lane_plan.get("changes", []))
+            and (lane_plan["split"] or lane_split(lane_plan["raw"])) in ("budget", "both")):
+        warnings.append("Budget shares update when each lane restarts: duckctl restart K.")
+    warnings += [m[1:].strip() for m in plan["msgs"] if isinstance(m, str) and m.startswith("\u26a0")]
+    return {"base": base, "lanes": lanes, "warnings": warnings}
+
+
+def _print_config_dry_run(data: dict) -> None:
+    console.print(Rule("[bold cyan]Dry run: nothing saved[/]"))
+    rows = [("", e) for e in data["base"]]
+    rows += [(f"lane{lane}.", e) for lane, entries in data["lanes"].items() for e in entries]
+    for prefix, e in rows:
+        new = "base" if e.get("removed") else _fmt_config_value(e["key"], e["new"])
+        console.print(f"  [yellow]{prefix}{escape(e['key'])}[/]: "
+                      f"[dim]{_fmt_config_value(e['key'], e['old'])}[/]"
+                      f"  ->  [green]{new}[/]  [dim]({e['apply']})[/]")
+    for w in data["warnings"]:
+        console.print(f"  [yellow]\u26a0 {w}[/]")
+
+
+def _config_set_write(pairs: list, dry_run: bool = False, as_json: bool = False) -> int:
+    """Apply KEY=VALUE pairs to the saved config, save it, then SIGHUP a running daemon.
+
+    Every pair is validated before anything is written, so a bad pair leaves the file and the
+    running lanes untouched. With dry_run, print the diff instead (JSON with as_json) and write
+    or signal nothing. Returns the exit code.
+    """
+    try:
+        plan = _config_set_plan(pairs)
+    except _CliError as e:
+        _cli_report(e, as_json)
+        return e.exit_code or 0
+    if dry_run:
+        data = _config_dry_run_data(plan)
+        if as_json:
+            _print_json(data)
+        else:
+            _print_config_dry_run(data)
+        return 0
+    if plan["lanes"]:
+        _write_lane_plan(plan["lanes"])
+    parsed = plan["parsed"]
+    if not parsed:
+        return 0
+    old, mutation_msgs = plan["old"], plan["msgs"]
 
     save_config()
     console.print(Rule("[bold cyan]Config updated[/]"))
     for k in parsed:
         console.print(f"  [yellow]{k}[/]: [dim]{_fmt_config_value(k, old[k])}[/]"
-                      f"  →  [green]{_fmt_config_value(k, getattr(state, k, None))}[/]")
+                      f"  \u2192  [green]{_fmt_config_value(k, getattr(state, k, None))}[/]")
     for m in mutation_msgs:
-        if isinstance(m, str) and m.startswith("⚠"):
+        if isinstance(m, str) and m.startswith("\u26a0"):
             console.print(f"  [yellow]{m}[/]")
     console.print(f"\n[dim]Saved to[/] [cyan]{CONFIG_PATH}[/]")
 
@@ -6008,6 +6392,7 @@ def _config_set_write(pairs: list):
     n_lanes = _signal_lane_daemons([k for k in lane_ids(_read_config_raw() or {}) if k > 1])
     if n_lanes:
         console.print(f"[dim]{n_lanes} more lane(s) reloaded live config.[/]")
+    return 0
 
 
 def _signal_base_daemon() -> None:
@@ -6123,93 +6508,120 @@ def _signal_share_change(before: dict, after: dict) -> None:
                       "[cyan]duckctl restart K[/].[/]")
 
 
-def _cmd_config_set_lanes(per_lane: dict, block: dict) -> int:
-    """Write lanes=N, lanes_max, lane_split, lane names and overrides to the registry; SIGHUP
-    the lanes touched. Nothing is written when any of it is refused."""
+def _plan_lane_changes(per_lane: dict, block: dict) -> dict:
+    """Validate lanes=N, lanes_max, lane_split, lane names and overrides and build the lanes block.
+
+    Returns {"raw": config with the new registry, "before": the config as read, "reg",
+    "next_id", "split", "limit", "count", "changes": [...], "lanes": [K, ...]}; each change is
+    {lane (None for the lanes-wide settings), key, old, new, removed}.
+    """
     raw = _read_config_raw()
     if raw is None:
-        console.print("[yellow]No config saved yet: run the wizard first.[/]")
-        return 1
+        raise _CliError("no_config", "No config saved yet: run the wizard first.", exit_code=1)
+    before = json.loads(json.dumps(raw))
+    reg = lane_registry(raw)
+    next_id = next_lane_id(raw, reg)
     count, split, limit = block.get("count"), block.get("split"), block.get("max")
-    restart_notes = {}
     # The faucet balance can't be split between lanes.
     refusal = _faucet_lanes_conflict(count if count is not None else lanes_count(raw),
                                      raw.get("faucet"))
     if refusal and count is not None:
-        console.print(f"[red]Refusing lanes={count}:[/] {refusal}")
-        return 2
-    before = json.loads(json.dumps(raw))
-    reg = lane_registry(raw)
-    next_id = next_lane_id(raw, reg)
-    lines = []
+        raise _CliError("invalid_value", f"Refusing lanes={count}: {refusal}", style="red",
+                        exit_code=2)
+    changes = []
     effective_limit = limit if limit is not None else lanes_max(raw)
     if limit is not None:
-        lines.append(f"  [yellow]lanes_max[/]: [dim]{lanes_max(raw)}[/]  →  [green]{limit}[/]")
+        changes.append({"lane": None, "key": "lanes_max", "old": lanes_max(raw), "new": limit,
+                        "removed": False})
     if count is not None:
         if count > effective_limit:
-            console.print(f"[red]Invalid --config-set argument:[/] lanes must be "
-                          f"1-{effective_limit}, got {count}")
-            console.print("[dim]  Raise the limit with: duckctl lanes --max N[/]")
-            return 2
-        lines.append(f"  [yellow]lanes[/]: [dim]{lanes_count(raw)}[/]  →  [green]{count}[/]")
+            raise _CliError("invalid_argument",
+                            f"Invalid --config-set argument: lanes must be 1-{effective_limit}, "
+                            f"got {count}", style="red", exit_code=2,
+                            hint="  Raise the limit with: duckctl lanes --max N")
+        changes.append({"lane": None, "key": "lanes", "old": lanes_count(raw), "new": count,
+                        "removed": False})
         try:
             next_id = set_enabled_count(reg, count, next_id)
         except ValueError as e:
-            console.print(f"[red]Invalid --config-set argument:[/] {e}")
-            return 2
+            raise _CliError("invalid_argument", f"Invalid --config-set argument: {e}",
+                            style="red", exit_code=2) from None
     running = sum(1 for entry in reg.values() if entry["enabled"])
     if limit is not None and limit < running:
-        console.print(f"[red]Invalid --config-set argument:[/] lanes_max can't be below the "
-                      f"{running} lane(s) configured")
-        return 2
+        raise _CliError("invalid_argument",
+                        f"Invalid --config-set argument: lanes_max can't be below the "
+                        f"{running} lane(s) configured", style="red", exit_code=2)
     if split is not None:
-        lines.append(f"  [yellow]lane_split[/]: [dim]{lane_split(raw)}[/]  →  [green]{split}[/]  "
-                     f"[dim]({LANE_SPLIT_HELP[split]})[/]")
+        changes.append({"lane": None, "key": "lane_split", "old": lane_split(raw), "new": split,
+                        "removed": False})
     for lane, lane_pairs in sorted(per_lane.items()):
         names = [p.split("=", 1)[1] for p in lane_pairs if p.startswith("name=")]
         lane_pairs = [p for p in lane_pairs if not p.startswith("name=")]
         entry = reg.setdefault(lane, {"name": default_lane_name(lane), "enabled": False,
                                       "overrides": {}})
         for name in names[-1:]:
-            lines.append(f"  [yellow]lane{lane}.name[/]: [dim]{escape(entry['name'])}[/]  →  "
-                         f"[green]{escape(name)}[/]")
+            changes.append({"lane": lane, "key": "name", "old": entry["name"], "new": name,
+                            "removed": False})
             entry["name"] = name
         if not lane_pairs:
             continue
         try:
             sets, removals = _lane_override_changes(lane_pairs)
         except ValueError as e:
-            console.print(f"[red]Invalid lane{lane} override:[/] {e}")
-            return 2
+            raise _CliError("invalid_lane_override", f"Invalid lane{lane} override: {e}",
+                            style="red", exit_code=2) from None
         ov = entry["overrides"]
-        restart_notes[lane] = _restart_only(list(sets) + list(removals))
         for k in sorted(removals):
-            ov.pop(k, None)
-            lines.append(f"  [yellow]lane{lane}.{k}[/]: [dim]override removed (uses base)[/]")
+            changes.append({"lane": lane, "key": k, "old": ov.pop(k, None), "new": None,
+                            "removed": True})
         for k, v in sets.items():
+            changes.append({"lane": lane, "key": k, "old": ov.get(k), "new": v, "removed": False})
             ov[k] = v
-            shown = parse_streak_delay(v) if k in _STREAK_TUPLE_KEYS else v
-            lines.append(f"  [yellow]lane{lane}.{k}[/]  →  [green]{_fmt_config_value(k, shown)}[/]")
-    _save_lane_registry(raw, reg, max(next_id, max(reg) + 1), split, limit)
+    return {"raw": raw, "before": before, "reg": reg, "next_id": max(next_id, max(reg) + 1),
+            "split": split, "limit": limit, "count": count, "changes": changes,
+            "lanes": sorted(per_lane)}
+
+
+def _write_lane_plan(lp: dict) -> None:
+    """Write the planned lane registry, print each change and SIGHUP the lanes it touched."""
+    lines, waiting = [], {}
+    for c in lp["changes"]:
+        k, lane = c["key"], c["lane"]
+        if lane is None and k in ("lanes", "lanes_max"):
+            lines.append(f"  [yellow]{k}[/]: [dim]{c['old']}[/]  \u2192  [green]{c['new']}[/]")
+        elif lane is None:
+            lines.append(f"  [yellow]lane_split[/]: [dim]{c['old']}[/]  \u2192  [green]{c['new']}[/]  "
+                         f"[dim]({LANE_SPLIT_HELP[c['new']]})[/]")
+        elif k == "name":
+            lines.append(f"  [yellow]lane{lane}.name[/]: [dim]{escape(c['old'])}[/]  \u2192  "
+                         f"[green]{escape(c['new'])}[/]")
+        else:
+            waiting.setdefault(lane, []).append(k)
+            if c["removed"]:
+                lines.append(f"  [yellow]lane{lane}.{k}[/]: [dim]override removed (uses base)[/]")
+            else:
+                v = c["new"]
+                shown = parse_streak_delay(v) if k in _STREAK_TUPLE_KEYS else v
+                lines.append(f"  [yellow]lane{lane}.{k}[/]  \u2192  [green]{_fmt_config_value(k, shown)}[/]")
+    _save_lane_registry(lp["raw"], lp["reg"], lp["next_id"], lp["split"], lp["limit"])
     console.print(Rule("[bold cyan]Lane config updated[/]"))
     for line in lines:
         console.print(line)
     console.print(f"\n[dim]Saved to[/] [cyan]{CONFIG_PATH}[/]")
-    for lane, keys in sorted(restart_notes.items()):
-        if keys:
-            console.print(f"[yellow]Restart lane {lane} to apply:[/] {', '.join(keys)} "
+    for lane, keys in sorted(waiting.items()):
+        if later := _restart_only(keys):
+            console.print(f"[yellow]Restart lane {lane} to apply:[/] {', '.join(later)} "
                           f"[dim](duckctl restart {lane}).[/]")
-    if per_lane:
-        n = _signal_lane_daemons(sorted(per_lane))
+    if lp["lanes"]:
+        n = _signal_lane_daemons(lp["lanes"])
         if n:
             console.print(f"[dim]{n} running lane(s) reloaded live config "
                           "(restart-only fields apply on the next start).[/]")
-    if count is not None:
-        _signal_share_change(before, raw)
-    elif split is not None:
+    if lp["count"] is not None:
+        _signal_share_change(lp["before"], lp["raw"])
+    elif lp["split"] is not None:
         console.print("[dim]lane_split applies on the next lane start: run "
                       "[cyan]duckctl restart[/].[/]")
-    return 0
 
 
 def _key_users(key_id: str, kind: str) -> list:
@@ -6734,6 +7146,8 @@ def main():
     group.add_argument("--config-show", action="store_true", help="Print the saved config (key masked)")
     group.add_argument("--config-set", nargs="+", metavar="KEY=VALUE",
                        help="Change saved config fields; a running daemon reloads live-safe ones")
+    group.add_argument("--config-schema", action="store_true",
+                       help="Print every key --config-set accepts as JSON (type, rules, default)")
     group.add_argument("--benchmark", nargs="?", type=int, const=20, metavar="N",
                        help="Time N read-only balance requests (default 20, 3-200)")
     group.add_argument("--events-check", action="store_true",
@@ -6767,8 +7181,12 @@ def main():
     parser.add_argument("--lane", type=int, metavar="K", default=None,
                         help=f"Parallel lane to run / inspect (1-{LANE_ID_MAX}; default 1). "
                              "With --stats/--analytics: only that lane's sessions")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="With --config-set: validate and show the changes, save nothing")
     parser.add_argument("--json", action="store_true",
-                        help="With --stats or --lanes-status: print one JSON document to stdout")
+                        help="With --status, --config-show, --stats, --analytics, --last-bets, "
+                             "--session-bets, --lanes-status, --config-schema or --config-set "
+                             "--dry-run: print one JSON document to stdout")
     parser.add_argument("--before", type=int, metavar="ID",
                         help="With --stats --json: only sessions older than #ID (page back)")
     parser.add_argument("--key-label", metavar="LABEL", help="With --key-put: a label (default: the id)")
@@ -6797,8 +7215,16 @@ def main():
 
     args = parser.parse_args()
 
-    if args.json and not (args.stats or args.lanes_status):
-        sys.stderr.write("--json works with --stats and --lanes-status\n")
+    if args.dry_run and not args.config_set:
+        sys.stderr.write("--dry-run works with --config-set only\n")
+        sys.exit(2)
+    json_reads = (args.status, args.config_show, args.stats, args.analytics, args.last_bets,
+                  args.session_bets is not None, args.lanes_status, args.config_schema,
+                  args.dry_run)
+    if args.json and not any(json_reads):
+        sys.stderr.write("--json works with --status, --config-show, --stats, --analytics, "
+                         "--last-bets, --session-bets, --lanes-status, --config-schema and "
+                         "--config-set --dry-run\n")
         sys.exit(2)
     if args.before is not None and not (args.stats and args.json):
         sys.stderr.write("--before works with --stats --json\n")
@@ -6856,7 +7282,7 @@ def main():
         cmd_run_reset(args.lane)
         return
     if args.status:
-        cmd_status()
+        cmd_status(as_json=args.json)
         return
     if args.stop:
         cmd_stop()
@@ -6869,19 +7295,21 @@ def main():
                   before=args.before)
         return
     if args.analytics:
-        cmd_analytics(since=args.since, until=args.until, lane=args.lane)
+        cmd_analytics(since=args.since, until=args.until, lane=args.lane, as_json=args.json)
         return
     if args.last_bets:
-        cmd_last_bets(args.last_bets)
+        cmd_last_bets(args.last_bets, as_json=args.json)
         return
     if args.session_bets is not None:
-        cmd_session_bets(args.session_bets)
+        cmd_session_bets(args.session_bets, as_json=args.json)
         return
     if args.config_show:
-        cmd_config_show()
+        cmd_config_show(as_json=args.json)
         return
     if args.config_set:
-        cmd_config_set(args.config_set)
+        sys.exit(cmd_config_set(args.config_set, dry_run=args.dry_run, as_json=args.json))
+    if args.config_schema:
+        _print_json(_config_schema_data())
         return
     if args.benchmark is not None:
         cmd_benchmark(args.benchmark, lanes=args.lanes)

@@ -1,0 +1,29 @@
+Refusing lanes=4: Faucet mode can't run with parallel lanes: the faucet balance can't be split. Set lanes=1 or faucet off.
+[exit 2]
+{
+  "api_key": "<api_key>",
+  "currency": "doge",
+  "game": "dice",
+  "rule": "under",
+  "multiplier": 2.0,
+  "strategy": "Martingale",
+  "strategy_key": "2",
+  "base_bet": 0.0001,
+  "loss_mult": 2.0,
+  "max_profit": 0.01,
+  "max_loss": 0.005,
+  "recurring": true,
+  "recurring_delay": 60,
+  "streak_delay_loss": [
+    3,
+    5
+  ],
+  "proxy": "<proxy>",
+  "events_enabled": true,
+  "events_url": "<events_url>",
+  "faucet": true,
+  "lanes": {
+    "count": 1
+  }
+}
+[signals []]

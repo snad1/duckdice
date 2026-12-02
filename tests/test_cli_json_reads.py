@@ -98,7 +98,7 @@ def test_the_stats_flag_with_json_prints_only_the_document(monkeypatch, capsys):
     assert [s["id"] for s in _doc(capsys)["sessions"]] == [4, 2]
 
 
-@pytest.mark.parametrize("argv", [["--json"], ["--status", "--json"], ["--stats", "--before", "5"]])
+@pytest.mark.parametrize("argv", [["--json"], ["--list-presets", "--json"], ["--stats", "--before", "5"]])
 def test_json_and_before_outside_their_reads_exit_2(argv, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["duckdice.py", *argv])
     with pytest.raises(SystemExit) as e:

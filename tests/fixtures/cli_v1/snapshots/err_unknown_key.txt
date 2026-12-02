@@ -1,0 +1,41 @@
+Invalid --config-set argument: Unknown config field: 'foo'. Valid: base_bet, basebet_pct, bet_delay, currency, db_write_mode, events_enabled, events_url, 
+key_ref, loss_mult, max_bets, max_loss, max_profit, max_wins, milestone_bets, milestone_losses, milestone_profit, milestone_wins, multiplier, profit_increment, 
+profit_increment_scope, profit_threshold, proxy, proxy_ref, purge_days, recurring, recurring_delay, stop_on_balance, streak_delay_bets, streak_delay_loss, 
+streak_delay_win, streak_reset_delay, streak_reset_losses, streakbet_loss, win_mult
+[exit 2]
+{
+  "api_key": "<api_key>",
+  "currency": "doge",
+  "game": "dice",
+  "rule": "under",
+  "multiplier": 2.0,
+  "strategy": "Martingale",
+  "strategy_key": "2",
+  "base_bet": 0.0001,
+  "loss_mult": 2.0,
+  "max_profit": 0.01,
+  "max_loss": 0.005,
+  "recurring": true,
+  "recurring_delay": 60,
+  "streak_delay_loss": [
+    3,
+    5
+  ],
+  "proxy": "<proxy>",
+  "events_enabled": true,
+  "events_url": "<events_url>",
+  "faucet": false,
+  "lanes": {
+    "count": 3,
+    "split": "bet",
+    "overrides": {
+      "2": {
+        "multiplier": 3.0
+      },
+      "3": {
+        "max_loss": 0.002
+      }
+    }
+  }
+}
+[signals []]

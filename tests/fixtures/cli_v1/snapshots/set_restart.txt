@@ -1,0 +1,69 @@
+──────────────────────────────────────────────────────────────────────── Config updated ────────────────────────────────────────────────────────────────────────
+  multiplier: 2  →  3
+  profit_increment_scope: session  →  run
+  currency: doge  →  btc
+
+Saved to <tmp>/cli_config_path
+Restart every lane to apply: currency, multiplier, profit_increment_scope (duckctl restart).
+Daemon reloaded live config.
+1 more lane(s) reloaded live config.
+Restart lane 1 to apply: duckctl restart 1
+Restart lane 2 to apply: duckctl restart 2
+[exit 0]
+{
+  "currency": "btc",
+  "game": "dice",
+  "rule": "under",
+  "multiplier": 3.0,
+  "bet_value": 33.0,
+  "base_bet": 0.0001,
+  "strategy": "Martingale",
+  "strategy_key": "2",
+  "win_mult": 1.0,
+  "loss_mult": 2.0,
+  "bet_delay": 0,
+  "max_profit": 0.01,
+  "max_loss": 0.005,
+  "max_bets": null,
+  "max_wins": null,
+  "stop_on_balance": null,
+  "custom_rules_text": "",
+  "delay_martin_threshold": 3,
+  "profit_increment": null,
+  "profit_threshold": null,
+  "profit_increment_scope": "run",
+  "faucet": false,
+  "recurring": true,
+  "recurring_delay": 60.0,
+  "basebet_pct": 0.0,
+  "milestone_bets": 100,
+  "milestone_wins": 0,
+  "milestone_losses": 0,
+  "milestone_profit": 0.0,
+  "streak_reset_losses": 0,
+  "streak_reset_delay": 600.0,
+  "proxy": "<proxy>",
+  "purge_days": 3,
+  "db_write_mode": "async",
+  "events_enabled": true,
+  "events_url": "<events_url>",
+  "key_ref": "default",
+  "proxy_ref": null,
+  "streak_delay_loss": null,
+  "streak_delay_win": null,
+  "streak_delay_bets": null,
+  "streakbet_loss": null,
+  "lanes": {
+    "count": 3,
+    "split": "bet",
+    "overrides": {
+      "2": {
+        "multiplier": 3.0
+      },
+      "3": {
+        "max_loss": 0.002
+      }
+    }
+  }
+}
+[signals [(424242, 0), (424242, <Signals.SIGHUP: 1>), (424243, 0), (424243, <Signals.SIGHUP: 1>)]]

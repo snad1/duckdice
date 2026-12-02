@@ -1,0 +1,64 @@
+───────────────────────────────────────────────────────────────────── Lane config updated ──────────────────────────────────────────────────────────────────────
+  lanes: 3  →  4
+  lane_split: bet  →  budget  (each lane may risk balance ÷ lanes)
+  lane2.multiplier: override removed (uses base)
+  lane3.max_wins  →  5
+
+Saved to <tmp>/cli_config_path
+Restart lane 2 to apply: multiplier (duckctl restart 2).
+1 running lane(s) reloaded live config (restart-only fields apply on the next start).
+Budget shares update when each lane restarts: duckctl restart K.
+[exit 0]
+{
+  "api_key": "<api_key>",
+  "currency": "doge",
+  "game": "dice",
+  "rule": "under",
+  "multiplier": 2.0,
+  "strategy": "Martingale",
+  "strategy_key": "2",
+  "base_bet": 0.0001,
+  "loss_mult": 2.0,
+  "max_profit": 0.01,
+  "max_loss": 0.005,
+  "recurring": true,
+  "recurring_delay": 60,
+  "streak_delay_loss": [
+    3,
+    5
+  ],
+  "proxy": "<proxy>",
+  "events_enabled": true,
+  "events_url": "<events_url>",
+  "faucet": false,
+  "lanes": {
+    "split": "budget",
+    "next_id": 5,
+    "items": {
+      "1": {
+        "name": "Lane 1",
+        "enabled": true,
+        "overrides": {}
+      },
+      "2": {
+        "name": "Lane 2",
+        "enabled": true,
+        "overrides": {}
+      },
+      "3": {
+        "name": "Lane 3",
+        "enabled": true,
+        "overrides": {
+          "max_loss": 0.002,
+          "max_wins": 5
+        }
+      },
+      "4": {
+        "name": "Lane 4",
+        "enabled": true,
+        "overrides": {}
+      }
+    }
+  }
+}
+[signals [(424243, <Signals.SIGHUP: 1>)]]
