@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "svc": "duckdice",
+  "lane": 2,
+  "pid": 4242,
+  "seq": 17,
+  "ts_ms": 1794945626123,
+  "type": "bet",
+  "payload": {
+    "session_id": 168,
+    "amount": 0.01,
+    "multiplier": 2.0,
+    "rule": "under",
+    "bet_value": 49.5,
+    "result_value": 4231.0,
+    "state": "win",
+    "profit": 0.01,
+    "balance_after": 12.345,
+    "session_profit": 0.02,
+    "total_bets": 4,
+    "current_streak": 1,
+    "api_ms": 38.4,
+    "faucet": true
+  }
+}

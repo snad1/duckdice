@@ -1,5 +1,20 @@
 # Changelog
 
+## CLI v1.20.0 - dashboard events (2026-12-02)
+
+duckdice can stream what it does to the dashboard's Redis, using the shared event publisher (`casino-shared[events]`). Off by default; with it off, `redis` is never imported and no thread starts.
+
+- `--config-set events_enabled=on events_url=redis://host:6379/0` (or env `DUCKDICE_EVENTS_URL`, which only fills a config without a URL) turns it on. `redis://`, `rediss://` and `unix://` are accepted; anything else exits 2 without echoing the URL and leaves the config file as it was. Both keys apply to all lanes and reload live on SIGHUP (the publisher restarts).
+- Streams `duckdice:bets`, `duckdice:state` and `duckdice:lifecycle`, schema `duckdice-events-v1` in the dashboard contracts. A bet event carries the stored bet row (`session_id`, `amount`, `multiplier`, `rule`, `bet_value`, `result_value`, `state`, `profit`, `balance_after`; `bet_value` is the win chance in percent DuckDice returned) plus `session_profit`, `total_bets`, `current_streak`, `api_ms` and `faucet`, true when the bet was a free faucet bet. `start` and `session_open` also say whether faucet mode is on.
+- The state event is the state file, sent every 2 s; the state file gains an `events` block (enabled, running, sent, dropped, overflow, connected, last error). Lifecycle events: `start`, `session_open`, `pause`, `resume`, `reload` (proxy and events URL masked), `cycle`, `session_close`, `error`, `stop`.
+- The bet path only reserves a queue slot and appends; Redis down, slow or missing never slows a bet or changes a DB row, and lost events show as seq gaps and in `dropped`.
+- `--status` shows an Events row; `--events-check` pings the Redis once with a 1 s timeout and prints the URL without credentials.
+
+### Tests
+- `tests/test_dashboard_events.py`: bet event against the stored row, faucet bets marked, Redis failing, async writer, state and lifecycle events, config keys, status row, events check, contract fixtures (schema and byte copies of the dashboard's; `CASINO_DASHBOARD_DIR` points at another dashboard checkout).
+- `tests/test_dashboard_bench_guard.py` (always run): 100k emits under 100 ms with a stuck sender, no garbage left by queued bets, events off never imports `redis`.
+- `tests/bench_bet_path.py` (`-m bench` only): bet-path cost with the publisher off, on with a fast, refusing or 1 s Redis.
+
 ## TG v1.12.0 - CLI lanes from Telegram (2026-11-26)
 
 - `/lanes` lists every CLI lane with its state, key (label and last 4), session and profit, with one-lane buttons: pause, resume, restart now or at session end, stop, start, remove now or at session end, plus **Key** and **Proxy** on lanes 2+. `/laneadd NAME [from K]` and `/lanerename K NAME` ask first; `/sessions [lane]` pages recent sessions and opens one.

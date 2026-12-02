@@ -75,8 +75,10 @@ def test_the_derived_lists_are_what_they_were():
         "milestone_bets", "milestone_losses", "milestone_profit", "milestone_wins",
         "profit_increment", "profit_threshold", "proxy", "purge_days", "recurring",
         "recurring_delay", "stop_on_balance", "streak_delay_bets", "streak_delay_loss",
-        "streak_delay_win", "streak_reset_delay", "streak_reset_losses", "streakbet_loss"}
-    assert go._LANE_FORBIDDEN_KEYS == {"api_key", "faucet", "purge_days", "db_write_mode"}
+        "streak_delay_win", "streak_reset_delay", "streak_reset_losses", "streakbet_loss",
+        "events_enabled", "events_url"}
+    assert go._LANE_FORBIDDEN_KEYS == {"api_key", "faucet", "purge_days", "db_write_mode",
+                                       "events_enabled", "events_url"}
 
 
 def test_a_base_restart_only_change_names_every_lane(capsys):

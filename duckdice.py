@@ -21,6 +21,7 @@ from shared.core.session_rules import (
 from shared.core.database import cleanup_old_bets, cleanup_live_bets
 from shared.core.diagnostics import percentile, benchmark_verdict
 from shared.core.net import validate_proxy, mask_proxy
+from shared.core.events import EventPublisher, validate_events_url
 from shared.core.validation import finite_float
 try:
     import readline  # enables arrow keys, history, and line editing in input()
@@ -97,7 +98,7 @@ LOG_DIR      = os.environ.get("DUCKDICE_LOG_DIR",      os.path.expanduser("~/.du
 # A lane's restart or removal request for its next session end (.laneK for lanes 2+).
 DRAIN_PATH   = os.environ.get("DUCKDICE_DRAIN_PATH", os.path.expanduser("~/.duckdice_autobot.drain"))
 CTL_PATH     = os.environ.get("DUCKDICE_DUCKCTL", os.path.expanduser("~/.local/bin/duckctl"))
-VERSION      = "1.19.0"
+VERSION      = "1.20.0"
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
 # ── Daily rotating logger ──
@@ -153,7 +154,7 @@ _LANE_RESTART = (
 )
 _SETTINGS = {
     **{k: ("live", True) for k in _LIVE_PER_LANE},
-    **{k: ("live", False) for k in ("purge_days", "db_write_mode")},
+    **{k: ("live", False) for k in ("purge_days", "db_write_mode", "events_enabled", "events_url")},
     **{k: ("lane", True) for k in _LANE_RESTART},
     **{k: ("service", False) for k in ("api_key", "faucet")},
 }
@@ -240,6 +241,7 @@ _CONFIG_KEYS = [
     "streak_reset_losses", "streak_reset_delay",
     # v1.9.0: WolfBet v2.26.0 / v2.27.0 tooling keys.
     "proxy", "purge_days", "db_write_mode",
+    "events_enabled", "events_url",
     "key_ref", "proxy_ref",
 ]
 
@@ -474,6 +476,10 @@ def load_config() -> bool:
             data = json.load(f)
         _apply_loaded(data, _CONFIG_KEYS)
         _apply_lane_account(data, _apply_lane_config(data))
+        # A saved events_url wins; DUCKDICE_EVENTS_URL only fills in a config without one.
+        env_events_url = os.environ.get("DUCKDICE_EVENTS_URL")
+        if env_events_url and not data.get("events_url"):
+            state.events_url = env_events_url
         secure_path(CONFIG_PATH)
         return True
     except Exception:
@@ -600,6 +606,9 @@ def _reload_live_config() -> dict:
     if {"proxy", "purge_days", "db_write_mode"} & set(applied):
         _sanitize_tooling_keys()
         _sync_writer_mode()
+    if "events_enabled" in applied or "events_url" in applied:
+        _stop_events()
+        _start_events()
     # v1.12.0 (WolfBet v2.37.0): turning the increment off ends the run;
     # turning it back on starts a fresh run at the current session.
     if state.profit_increment_scope == "run" and (
@@ -621,6 +630,28 @@ def _reload_live_config() -> dict:
     return applied
 
 
+def _redact_url(url: Optional[str]) -> str:
+    """Show an events URL as scheme://host[:port] (unix: the socket path), never credentials."""
+    if not url:
+        return "off"
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        if parts.scheme == "unix":
+            return f"unix://{parts.path}"
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        return f"{parts.scheme}://{host}{port}"
+    except ValueError:
+        return "(invalid url)"
+
+
+_RELOAD_MASKS = {
+    "proxy": lambda v: mask_proxy(v),
+    "events_url": lambda v: _redact_url(v),
+}
+
+
 def _sig_reload(sig, frame):
     """SIGHUP handler: reload live-safe config. Never raises."""
     try:
@@ -628,6 +659,10 @@ def _sig_reload(sig, frame):
         if applied:
             logger.info("SIGHUP: reloaded %d live field(s): %s",
                         len(applied), ", ".join(sorted(applied)))
+            _emit_lifecycle("reload", {"applied": {
+                k: [_RELOAD_MASKS[k](old), _RELOAD_MASKS[k](new)] if k in _RELOAD_MASKS
+                else [old, new]
+                for k, (old, new) in applied.items()}})
         else:
             logger.info("SIGHUP: no live-safe changes to apply")
     except Exception as e:
@@ -892,6 +927,8 @@ class BotState:
         self.proxy        : Optional[str] = None
         self.purge_days   : int = 3
         self.db_write_mode: str = "async"
+        self.events_enabled: bool = False
+        self.events_url    : Optional[str] = os.environ.get("DUCKDICE_EVENTS_URL") or None
 
         # ── v1.10.0 parallel lanes (WolfBet v2.35.0 / v2.36.0) ──
         # lane_share None = no split budget. lane_run_profit carries the
@@ -1362,6 +1399,7 @@ _TWEAK_PARAMS = {
     "streak_reset_losses", "streak_reset_delay",
     "base_bet", "multiplier", "loss_mult", "win_mult",
     "proxy", "purge_days", "db_write_mode",
+    "events_enabled", "events_url",
     "currency", "key_ref", "proxy_ref",
 }
 _TWEAK_OFF_VALUES = (None, "", "off", "none", "0", "disable", "false", "no", "n")
@@ -1550,6 +1588,21 @@ def _apply_mutation(changes: dict) -> list:
             raise ValueError(f"db_write_mode must be 'async' or 'sync', got {v!r}")
         state.db_write_mode = v
         msgs.append(f"DB write mode: {state.db_write_mode}")
+
+    if "events_enabled" in changes:
+        v = str(changes["events_enabled"]).strip().lower()
+        if v in ("on", "true", "yes", "y", "1"):
+            state.events_enabled = True
+        elif v in ("off", "false", "no", "n", "0"):
+            state.events_enabled = False
+        else:
+            raise ValueError(f"events_enabled must be on or off, got {v!r}")
+        msgs.append(f"Events: {'on' if state.events_enabled else 'off'}")
+
+    if "events_url" in changes:
+        v = changes["events_url"]
+        state.events_url = None if _is_off(v) else validate_events_url(str(v).strip())
+        msgs.append(f"Events URL: {_redact_url(state.events_url)}")
 
     # Strategy config: applies to the next bet (no server-side auto-bet to restart).
     if "base_bet" in changes:
@@ -2025,8 +2078,11 @@ def betting_loop():
                     state.running = False
                     state.status = f"STOPPED: {reason}"
                     break
-                _reset_session_for_recurring(
-                    restart_delay_for(reason, state.recurring_delay, state.streak_reset_delay))
+                delay = restart_delay_for(reason, state.recurring_delay, state.streak_reset_delay)
+                _emit_lifecycle("session_close", _session_close_data())
+                _emit_lifecycle("cycle", {"from_session_id": state.session_id,
+                                          "reason": reason, "delay_s": delay})
+                _reset_session_for_recurring(delay)
                 last_result = "none"
                 continue
             state.running = False
@@ -2201,6 +2257,7 @@ def _db_start_session() -> int:
     conn.commit()
     sid = c.lastrowid
     conn.close()
+    _emit_lifecycle("session_open", _session_open_data(sid))
     return sid
 
 _BET_INSERT_SQL = (
@@ -2348,6 +2405,121 @@ def _db_save_bet_dispatch(bet_data: dict, profit: float, balance: float):
         _db_save_bet_async(bet_data, profit, balance)
     else:
         _db_save_bet(bet_data, profit, balance)
+    pub = _event_publisher
+    if pub is not None and pub.reserve():
+        try:
+            pub.emit_bet((
+                state.session_id,
+                float(bet_data.get("amount", 0)),
+                float(bet_data.get("multiplier", 0)),
+                state.rule,
+                float(bet_data.get("bet_value", 0)),
+                float(bet_data.get("result_value", 0)),
+                bet_data.get("state", ""),
+                profit,
+                balance,
+                state.profit,
+                state.total_bets,
+                state.current_streak,
+                state._last_api_ms,
+                bool(state.faucet),
+            ))
+        except Exception:
+            pass
+
+
+# Bet event payload keys: the bets table columns (minus id and timestamp), then the live
+# session totals the dashboard tiles show, then whether the bet was a free faucet bet.
+BET_EVENT_FIELDS = (
+    "session_id", "amount", "multiplier", "rule", "bet_value", "result_value", "state",
+    "profit", "balance_after", "session_profit", "total_bets", "current_streak", "api_ms",
+    "faucet",
+)
+_event_publisher: Optional[EventPublisher] = None
+
+
+def _start_events() -> None:
+    """Start the event publisher when events are enabled and a URL is set."""
+    global _event_publisher
+    if not state.events_enabled or _event_publisher is not None:
+        return
+    if not state.events_url:
+        logger.warning("EVENTS enabled but no events_url is set: events stay off")
+        return
+    pub = EventPublisher(state.events_url, stream_prefix="duckdice",
+                         bet_fields=BET_EVENT_FIELDS, lane=state.lane)
+    if pub.start():
+        _event_publisher = pub
+        logger.info("EVENTS publisher started (lane %d)", state.lane)
+        _emit_lifecycle("start", {
+            "version": VERSION, "lane": state.lane, "lanes_count": state.lanes_count,
+            "game": state.game, "currency": state.currency, "strategy": state.strategy,
+            "strategy_key": state.strategy_key, "base_bet": state.base_bet,
+            "multiplier": state.multiplier, "rule": state.rule, "faucet": bool(state.faucet),
+            "db_write_mode": state.db_write_mode, "recurring": state.recurring,
+        })
+        if state.session_id:
+            _emit_lifecycle("session_open", _session_open_data(state.session_id))
+
+
+def _emit_lifecycle(kind: str, data: dict) -> None:
+    pub = _event_publisher
+    if pub is not None:
+        pub.emit_lifecycle(kind, data)
+
+
+def _session_open_data(session_id: int) -> dict:
+    return {"session_id": session_id, "game": state.game, "currency": state.currency,
+            "strategy": state.strategy, "base_bet": state.base_bet,
+            "multiplier": state.multiplier, "rule": state.rule,
+            "faucet": bool(state.faucet), "start_balance": state.start_balance}
+
+
+def _session_close_data() -> dict:
+    return {"session_id": state.session_id, "total_bets": state.total_bets,
+            "wins": state.wins, "losses": state.losses, "profit": state.profit,
+            "wagered": state.wagered, "end_balance": state.current_balance}
+
+
+_EVENTS_STATE_EVERY_S = 2.0
+_events_next_state = 0.0
+_events_last_paused = False
+
+
+def _events_tick(snapshot: Optional[dict] = None) -> None:
+    """Send the state snapshot every 2 s and pause/resume transitions, from the main loop."""
+    global _events_next_state, _events_last_paused
+    pub = _event_publisher
+    if pub is None:
+        return
+    paused = bool(state.paused)
+    if paused != _events_last_paused:
+        _events_last_paused = paused
+        pub.emit_lifecycle("pause" if paused else "resume", {})
+    now = time.monotonic()
+    if now < _events_next_state:
+        return
+    _events_next_state = now + _EVENTS_STATE_EVERY_S
+    try:
+        pub.emit_state(snapshot if snapshot is not None else _state_snapshot())
+    except Exception:
+        pass
+
+
+def _emit_session_end() -> None:
+    """Final events for a stopping bot: terminal error, session totals, stop reason."""
+    if state._insufficient_balance:
+        _emit_lifecycle("error", {"reason": "Insufficient balance"})
+    _emit_lifecycle("session_close", _session_close_data())
+    _emit_lifecycle("stop", {"reason": state.status})
+
+
+def _stop_events() -> None:
+    """Flush and stop the event publisher if it is running."""
+    global _event_publisher
+    pub, _event_publisher = _event_publisher, None
+    if pub is not None:
+        pub.stop()
 
 def _db_save_session():
     try:
@@ -2410,10 +2582,10 @@ def _pause_remaining_sec() -> int:
     return max(0, int(left))
 
 
-def _save_state_file():
-    """Write live session state to JSON so --status can read it."""
-    try:
-        data = {
+def _state_snapshot() -> dict:
+    """Live session state, as written to the state file and sent as the state event."""
+    pub = _event_publisher
+    return {
             "pid": os.getpid(),
             "session_id": state.session_id,
             "running": state.running,
@@ -2492,13 +2664,22 @@ def _save_state_file():
             "proxy": mask_proxy(state.proxy) if state.proxy else "direct",
             "status": state.status,
             "last_error": state.last_error,
+            "events": dict({"enabled": state.events_enabled, "running": pub is not None},
+                           **(pub.stats() if pub is not None else {})),
             "updated_at": datetime.now().isoformat(),
         }
+
+
+def _save_state_file() -> Optional[dict]:
+    """Write live session state to JSON so --status can read it. Returns the dict written."""
+    try:
+        data = _state_snapshot()
         fd = os.open(STATE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=2)
+        return data
     except Exception:
-        pass
+        return None
 
 def _cleanup_state_file():
     for p in (STATE_PATH, PID_PATH):
@@ -4744,6 +4925,43 @@ def _lane_code(lane: int, d: Optional[dict]) -> str:
     return "old"
 
 
+def _fmt_events_row(ev: Optional[dict]) -> str:
+    """One-line Events summary for --status from the state file's events dict."""
+    if not ev or not ev.get("enabled"):
+        return "[dim]off[/]"
+    if not ev.get("running"):
+        return "[red]on, not running[/] [dim](check events_url / --events-check)[/]"
+    conn = "[green]yes[/]" if ev.get("connected") else "[red]no[/]"
+    line = (f"[green]on[/]  · sent [cyan]{ev.get('sent', 0)}[/]  · dropped "
+            f"[yellow]{ev.get('dropped', 0) + ev.get('overflow', 0)}[/]  · connected {conn}")
+    if ev.get("last_error"):
+        line += f"  · last error [red]{ev['last_error']}[/]"
+    return line
+
+
+def cmd_events_check() -> None:
+    """Ping the events Redis once with a 1 s timeout and print the result. Never prints credentials."""
+    load_config()
+    if not state.events_enabled:
+        console.print("  Events: off")
+        return
+    if not state.events_url:
+        console.print("  Events: on but no events_url is set")
+        return
+    shown = _redact_url(state.events_url)
+    try:
+        import redis
+    except ImportError:
+        console.print("  Events: redis package not installed (pip install -r requirements.txt)")
+        return
+    try:
+        redis.Redis.from_url(state.events_url, socket_connect_timeout=1,
+                             socket_timeout=1).ping()
+        console.print(f"  Events: Redis OK ({shown})")
+    except Exception as e:
+        console.print(f"  Events: Redis unreachable at {shown} ({type(e).__name__})")
+
+
 def cmd_status():
     if not os.path.exists(STATE_PATH):
         console.print("[yellow]No running session found.[/]")
@@ -4887,6 +5105,7 @@ def cmd_status():
                      f"  bumps {int(d.get('run_bumps') or 0)}"
                      f"  next {float(d.get('next_profit_milestone') or 0):.8f}"))
 
+    rows.append(("Events", _fmt_events_row(d.get("events"))))
     rows += [
         ("Last Status",    d.get("status", "")[:80]),
         ("Updated",        d.get("updated_at", "?").replace("T", " ")),
@@ -5576,6 +5795,8 @@ _CONFIG_SHOW_FIELDS = [
     ("proxy",                 "HTTP/HTTPS/SOCKS5 proxy URL (credentials masked)"),
     ("purge_days",            "Bet-row retention window in days (1-30)"),
     ("db_write_mode",         "Bet DB writer: async (default, batched) or sync (per-bet commit)"),
+    ("events_enabled",        "Send bets, status and lifecycle events to Redis for the dashboard"),
+    ("events_url",            "Redis URL for events (set via config-set or DUCKDICE_EVENTS_URL)"),
     ("custom_rules_text",     "Rule-Based custom rules (JSON per line)"),
 ]
 
@@ -5584,6 +5805,8 @@ def _fmt_config_value(field: str, val) -> str:
     """Render a config value for --config-show. The proxy is always masked."""
     if field == "proxy":
         return f"[cyan]{mask_proxy(val)}[/]" if val else "[dim]direct[/]"
+    if field == "events_url":
+        return f"[cyan]{_redact_url(val)}[/]" if val else "[dim]off[/]"
     if val is None:
         return "[dim]off[/]"
     if isinstance(val, bool):
@@ -6513,6 +6736,8 @@ def main():
                        help="Change saved config fields; a running daemon reloads live-safe ones")
     group.add_argument("--benchmark", nargs="?", type=int, const=20, metavar="N",
                        help="Time N read-only balance requests (default 20, 3-200)")
+    group.add_argument("--events-check", action="store_true",
+                       help="Ping the events Redis (1 s timeout) and report")
     group.add_argument("--diagnose", action="store_true",
                        help="Bottleneck analysis of the running daemon session")
     group.add_argument("--cleanup", nargs="?", type=int, const=-1, metavar="DAYS",
@@ -6661,6 +6886,9 @@ def main():
     if args.benchmark is not None:
         cmd_benchmark(args.benchmark, lanes=args.lanes)
         return
+    if args.events_check:
+        cmd_events_check()
+        return
     if args.diagnose:
         cmd_diagnose()
         return
@@ -6761,6 +6989,7 @@ def main():
         logger.warning("RISKY CONFIG: %s", w)
     if state.db_write_mode == "async":
         _start_bet_writer()
+    _start_events()
 
     # ── Signal handlers ───────────────────────────────────
     def _shutdown(sig, frame):
@@ -6771,6 +7000,8 @@ def main():
         _stop_bet_writer(timeout=5.0)
         _db_save_session()
         _save_state_file()
+        _emit_session_end()
+        _stop_events()
         _cleanup_state_file()
         sys.exit(0)
 
@@ -6816,7 +7047,7 @@ def main():
         try:
             while state.running:
                 time.sleep(2)
-                _save_state_file()
+                _events_tick(_save_state_file())
         except KeyboardInterrupt:
             pass
         state.running = False
@@ -6825,6 +7056,8 @@ def main():
         logger.warning("DAEMON EXIT  session=%d  bets=%d  profit=%+.8f  reason=%s",
                        state.session_id, state.total_bets, state.profit, state.status)
         _save_state_file()
+        _emit_session_end()
+        _stop_events()
         _cleanup_state_file()
         _print_summary()
         return
@@ -6852,6 +7085,7 @@ def main():
             sys.stdout.write("\033[H")  # cursor home
             sys.stdout.write(build_dashboard_screen())
             sys.stdout.flush()
+            _events_tick()
             time.sleep(0.5)
 
         # Final render
@@ -6883,6 +7117,8 @@ def main():
 
     _stop_bet_writer(timeout=5.0)
     _db_save_session()
+    _emit_session_end()
+    _stop_events()
     _cleanup_state_file()
     _print_summary()
 
