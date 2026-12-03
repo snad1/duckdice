@@ -1,0 +1,3 @@
+Key friend-a added (ends 3210).
+A key named friend-a already exists.
+[exit 2]

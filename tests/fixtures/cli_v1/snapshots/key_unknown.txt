@@ -1,0 +1,2 @@
+No key named nobody.
+[exit 2]

@@ -1,0 +1,2 @@
+key id must be 1-32 lowercase letters, digits, _ or -
+[exit 2]

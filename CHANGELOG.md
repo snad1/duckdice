@@ -1,5 +1,19 @@
 # Changelog
 
+## CLI v1.22.0 - vault keys as JSON, faucet in the state (2026-12-03)
+
+The dashboard's Keys page reads and writes duckdice's vault through the same documents as WolfBet's, and the dashboard can see faucet mode. Without `--json` the key commands print exactly what they printed before (snapshots taken before the change still match).
+
+- `--key-list --json` prints `{"v":1,"keys":[...]}`: each row has `id`, `label`, `kind`, `last4`, `owner_user_id`, `created_at`, `rotated_at` and `used_by_lanes`. No secret is ever printed or logged.
+- `--key-put ID --json` and `--key-rotate ID --json` (secret on stdin) print `{"v":1,"key":{...},"note":...}`; `--key-delete ID --json` prints `{"v":1,"deleted":"ID"}`.
+- `--key-owner USER` with `--key-put` records the dashboard user who owns the key; anywhere else it exits 2. A rotate now keeps the owner (it was dropped before).
+- Errors come as `{"v":1,"error":{"code","message"}}`: `invalid_argument`, `key_exists`, `key_unknown`, `key_in_use` and `invalid_secret` exit 2; `vault_unavailable` exits 1.
+- The state file, the `duckdice:state` event and `--status --json` carry `faucet`, true while the lane bets the faucet balance, so the dashboard can show faucet mode and refuse a second lane.
+
+### Tests
+- `tests/test_cli_json_keys.py`: Rich snapshots of each key command, each document, the owner kept on rotate, every error code and exit, no secret in the output or the log, the CLI flags.
+- `tests/test_dashboard_events.py`: the state carries `faucet`.
+
 ## CLI v1.21.0 - reads and config as JSON (2026-12-02)
 
 The dashboard reads duckdice through the same versioned documents as WolfBet. Without `--json` every output is unchanged except one new config-show row, `faucet`: snapshots of each command, taken before the change, still match byte for byte.

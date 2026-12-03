@@ -1,0 +1,2 @@
+Key friend-a added (ends 3210).
+[exit 0]

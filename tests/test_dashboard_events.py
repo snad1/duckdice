@@ -290,6 +290,14 @@ def test_state_file_is_the_snapshot(rec):
     assert strip(on_disk) == strip(written) == strip(json.loads(json.dumps(go._state_snapshot())))
 
 
+def test_the_state_says_whether_faucet_mode_is_on(rec, monkeypatch):
+    """The dashboard shows a faucet badge and refuses Add lane from this field."""
+    monkeypatch.setattr(go.state, "faucet", False)
+    assert go._state_snapshot()["faucet"] is False
+    monkeypatch.setattr(go.state, "faucet", True)
+    assert go._save_state_file()["faucet"] is True
+
+
 def test_state_goes_out_every_two_seconds_without_secrets(rec, monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(go.time, "monotonic", lambda: clock[0])

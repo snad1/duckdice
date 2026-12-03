@@ -1,0 +1,9 @@
+Key friend-a added (ends 3210).
+                 Vault keys                  
+                                             
+  Id         Kind   Label      Ends   Lanes  
+ ─────────────────────────────────────────── 
+  default    key    Main       cdef   1      
+  friend-a   key    Friend A   3210   2      
+                                             
+[exit 0]

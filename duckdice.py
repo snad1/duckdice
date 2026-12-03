@@ -99,7 +99,7 @@ LOG_DIR      = os.environ.get("DUCKDICE_LOG_DIR",      os.path.expanduser("~/.du
 # A lane's restart or removal request for its next session end (.laneK for lanes 2+).
 DRAIN_PATH   = os.environ.get("DUCKDICE_DRAIN_PATH", os.path.expanduser("~/.duckdice_autobot.drain"))
 CTL_PATH     = os.environ.get("DUCKDICE_DUCKCTL", os.path.expanduser("~/.local/bin/duckctl"))
-VERSION      = "1.21.0"
+VERSION      = "1.22.0"
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
 # ── Daily rotating logger ──
@@ -2708,6 +2708,7 @@ def _state_snapshot() -> dict:
             "lane": state.lane,
             "lanes_count": state.lanes_count,
             "key_ref": state.key_ref,
+            "faucet": bool(state.faucet),
             "pending_restart": state.pending_restart,
             "code_version": VERSION,
             "lane_share": state.lane_share,
@@ -6640,50 +6641,93 @@ def _read_secret(kind: str) -> str:
     return secret
 
 
+def _key_row(info) -> dict:
+    """One vault entry as the dashboard's Keys page reads it; never the secret."""
+    return {"id": info.key_id, "label": info.label, "kind": info.kind, "last4": info.last4,
+            "owner_user_id": info.owner_user_id, "created_at": info.created_at,
+            "rotated_at": info.rotated_at, "used_by_lanes": _key_users(info.key_id, info.kind)}
+
+
+def _key_note(action: str, kind: str) -> Optional[str]:
+    if kind == "telegram":
+        return "Restart the Telegram bot to use the new token."
+    if action == "rotate":
+        what = "proxy" if kind == "proxy" else "key"
+        return f"Lanes using this {what} pick up the new one when they restart."
+    return None
+
+
 def cmd_key(action: str, key_id: Optional[str] = None, label: Optional[str] = None,
-            kind: str = "key") -> int:
-    """List, add, rotate or delete vault entries. No secret is ever printed or logged."""
+            kind: str = "key", owner: Optional[int] = None, as_json: bool = False) -> int:
+    """List, add, rotate or delete vault entries, as Rich or as one JSON document.
+
+    No secret is ever printed or logged. A rotate keeps the entry's owner.
+    """
     try:
         vault = Vault(VAULT_SERVICE)
         if action == "list":
+            infos = vault.keys()
+            if as_json:
+                _print_json({"keys": [_key_row(info) for info in infos]})
+                return 0
             t = Table(title="Vault keys", title_style="bold cyan", box=box.SIMPLE)
             for col in ("Id", "Kind", "Label", "Ends", "Lanes"):
                 t.add_column(col)
-            for info in vault.keys():
+            for info in infos:
                 lanes = ", ".join(str(k) for k in _key_users(info.key_id, info.kind)) or "-"
                 t.add_row(info.key_id, info.kind, escape(info.label), info.last4, lanes)
             console.print(t)
             return 0
         if not KEY_ID_RE.match(key_id or ""):
-            raise ValueError("key id must be 1-32 lowercase letters, digits, _ or -")
+            raise _CliError("invalid_argument",
+                            "key id must be 1-32 lowercase letters, digits, _ or -",
+                            style="red", exit_code=2)
         old = vault.info(key_id)
         if action == "put":
             if (kind == "telegram") != (key_id == TG_KEY_ID):
-                raise ValueError(f"The Telegram bot token is stored as {TG_KEY_ID}, and only there.")
+                raise _CliError("invalid_argument",
+                                f"The Telegram bot token is stored as {TG_KEY_ID}, and only there.",
+                                style="red", exit_code=2)
             if old is not None:
-                raise ValueError(f"A key named {key_id} already exists.")
+                raise _CliError("key_exists", f"A key named {key_id} already exists.",
+                                style="red", exit_code=2)
         elif old is None:
-            raise ValueError(f"No key named {key_id}.")
+            raise _CliError("key_unknown", f"No key named {key_id}.", style="red", exit_code=2)
         if action == "delete":
             users = _key_users(key_id, old.kind)
             if users:
-                raise ValueError(f"This key is used by lane {', '.join(str(k) for k in users)}. "
-                                 "Move the lanes to another key first.")
+                raise _CliError("key_in_use",
+                                f"This key is used by lane {', '.join(str(k) for k in users)}. "
+                                "Move the lanes to another key first.", style="red", exit_code=2)
             vault.delete(key_id)
             logger.info("Vault key %s deleted", key_id)
-            console.print(f"Key {key_id} deleted.")
+            if as_json:
+                _print_json({"deleted": key_id})
+            else:
+                console.print(f"Key {key_id} deleted.")
             return 0
         kind = old.kind if old else kind
-        info = vault.put(key_id, _read_secret(kind), label or (old.label if old else key_id),
-                         kind=kind)
+        try:
+            secret = _read_secret(kind)
+        except ValueError as e:
+            raise _CliError("invalid_secret", str(e), style="red", exit_code=2) from None
+        info = vault.put(key_id, secret, label or (old.label if old else key_id),
+                         old.owner_user_id if old else owner, kind=kind)
+    except _CliError as e:
+        _cli_report(e, as_json)
+        return e.exit_code or 0
     except ValueError as e:
-        console.print(f"[red]{escape(str(e))}[/]")
+        _cli_report(_CliError("invalid_argument", str(e), style="red", exit_code=2), as_json)
         return 2
     except (VaultError, OSError) as e:
         logger.warning("Key vault unavailable: %s", e)
-        console.print("[red]The key vault can't be used on this host.[/]")
+        _cli_report(_CliError("vault_unavailable", "The key vault can't be used on this host.",
+                              style="red", exit_code=1), as_json)
         return 1
     logger.info("Vault key %s %s", key_id, "added" if action == "put" else "rotated")
+    if as_json:
+        _print_json({"key": _key_row(info), "note": _key_note(action, kind)})
+        return 0
     done = "added" if action == "put" else "rotated"
     console.print(f"Key {key_id} {done} (ends {info.last4}).")
     if kind == "telegram":
@@ -7185,11 +7229,13 @@ def main():
                         help="With --config-set: validate and show the changes, save nothing")
     parser.add_argument("--json", action="store_true",
                         help="With --status, --config-show, --stats, --analytics, --last-bets, "
-                             "--session-bets, --lanes-status, --config-schema or --config-set "
-                             "--dry-run: print one JSON document to stdout")
+                             "--session-bets, --lanes-status, --config-schema, --config-set "
+                             "--dry-run or a --key-* command: print one JSON document to stdout")
     parser.add_argument("--before", type=int, metavar="ID",
                         help="With --stats --json: only sessions older than #ID (page back)")
     parser.add_argument("--key-label", metavar="LABEL", help="With --key-put: a label (default: the id)")
+    parser.add_argument("--key-owner", type=int, metavar="USER", default=None,
+                        help="With --key-put: the dashboard user who owns the key")
     parser.add_argument("--key-kind", choices=("key", "proxy", "telegram"), default="key",
                         help="With --key-put: what the entry holds (default: key)")
     parser.add_argument("--lane-from", type=int, metavar="K", default=None,
@@ -7220,11 +7266,11 @@ def main():
         sys.exit(2)
     json_reads = (args.status, args.config_show, args.stats, args.analytics, args.last_bets,
                   args.session_bets is not None, args.lanes_status, args.config_schema,
-                  args.dry_run)
+                  args.dry_run, args.key_list, args.key_put, args.key_rotate, args.key_delete)
     if args.json and not any(json_reads):
         sys.stderr.write("--json works with --status, --config-show, --stats, --analytics, "
-                         "--last-bets, --session-bets, --lanes-status, --config-schema and "
-                         "--config-set --dry-run\n")
+                         "--last-bets, --session-bets, --lanes-status, --config-schema, "
+                         "--config-set --dry-run and the --key-* commands\n")
         sys.exit(2)
     if args.before is not None and not (args.stats and args.json):
         sys.stderr.write("--before works with --stats --json\n")
@@ -7272,12 +7318,16 @@ def main():
             console.print("[red]Usage: --lane-drain K restart|remove|cancel[/]")
             sys.exit(2)
         sys.exit(cmd_lane_drain(int(k), action))
+    if args.key_owner is not None and args.key_put is None:
+        sys.stderr.write("--key-owner works with --key-put only\n")
+        sys.exit(2)
     if args.key_list:
-        sys.exit(cmd_key("list"))
+        sys.exit(cmd_key("list", as_json=args.json))
     for action, key_id in (("put", args.key_put), ("rotate", args.key_rotate),
                            ("delete", args.key_delete)):
         if key_id is not None:
-            sys.exit(cmd_key(action, key_id, args.key_label, args.key_kind))
+            sys.exit(cmd_key(action, key_id, args.key_label, args.key_kind, args.key_owner,
+                             as_json=args.json))
     if args.run_reset:
         cmd_run_reset(args.lane)
         return
