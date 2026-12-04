@@ -24,7 +24,7 @@ DB="$HOME/.duckdice_autobot.db"
 SCRIPT_NAME="duckctl"
 # Grep-parsed by update / refresh / doctor to spot an installed copy older
 # than the repo copy: keep the format `DUCKCTL_VERSION=X.Y`.
-DUCKCTL_VERSION=3.9
+DUCKCTL_VERSION=3.10
 
 usage() {
     echo ""
@@ -155,6 +155,8 @@ WorkingDirectory=${INSTALL_DIR}
 ExecStart=${INSTALL_DIR}/venv/bin/python3 ${INSTALL_DIR}/duckdice.py --resume --daemon --lane %i
 Restart=on-failure
 RestartSec=10
+# A refused login (exit 78) stays down until started again.
+RestartPreventExitStatus=78
 StandardOutput=journal
 StandardError=journal
 
@@ -742,7 +744,7 @@ cmd_benchmark() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --lanes) args+=(--lanes "${2:-2}"); shift 2 || shift ;;
-            --yes|-y) args+=(--yes); shift ;;
+            --yes|-y) shift ;;   # nothing to confirm: the benchmark places no bets
             *[!0-9]*|'') shift ;;
             *) n="$1"; shift ;;
         esac
@@ -1191,6 +1193,15 @@ cmd_update() {
             sed -i.bak 's/^Restart=always$/Restart=on-failure/' "$_unit_path" \
                 && rm -f "$_unit_path.bak" \
                 && echo "Migrated $_unit: Restart=always -> Restart=on-failure" \
+                && _sd_reload=1
+        fi
+        # A refused login (duckdice.py exit 78) stays down instead of retrying every 10 s.
+        if { [ "$_unit" = "${SERVICE}.service" ] || [ "$_unit" = "${LANE_SERVICE}@.service" ]; } \
+                && ! grep -q '^RestartPreventExitStatus=' "$_unit_path"; then
+            awk '{ print } /^RestartSec=/ { print "RestartPreventExitStatus=78" }' "$_unit_path" \
+                    > "$_unit_path.tmp" \
+                && mv "$_unit_path.tmp" "$_unit_path" \
+                && echo "Added RestartPreventExitStatus=78 to $_unit" \
                 && _sd_reload=1
         fi
         if [ "$_unit" = "${SERVICE}.service" ] && ! grep -q '^Nice=' "$_unit_path"; then

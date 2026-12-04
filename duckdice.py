@@ -99,7 +99,7 @@ LOG_DIR      = os.environ.get("DUCKDICE_LOG_DIR",      os.path.expanduser("~/.du
 # A lane's restart or removal request for its next session end (.laneK for lanes 2+).
 DRAIN_PATH   = os.environ.get("DUCKDICE_DRAIN_PATH", os.path.expanduser("~/.duckdice_autobot.drain"))
 CTL_PATH     = os.environ.get("DUCKDICE_DUCKCTL", os.path.expanduser("~/.local/bin/duckctl"))
-VERSION      = "1.22.0"
+VERSION      = "1.23.0"
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
 # ── Daily rotating logger ──
@@ -7119,6 +7119,33 @@ def cmd_diagnose():
                         border_style="cyan"))
 
 
+# Exit code for an API key the casino does not know: the units list it in
+# RestartPreventExitStatus, so systemd leaves the lane down instead of retrying every 10 s.
+EXIT_LOGIN_REFUSED = 78
+
+
+def _key_refused(error: Exception) -> bool:
+    """True when DuckDice answered that it does not know the API key (HTTP 401)."""
+    response = getattr(error, "response", None)
+    if not isinstance(error, requests.HTTPError) or response is None or response.status_code != 401:
+        return False
+    try:
+        return (response.json() or {}).get("error") == "Unauthenticated."
+    except ValueError:
+        return False
+
+
+def _connect_failed(error: Exception) -> None:
+    """Report a failed start-up connection and exit: 78 when the key is refused, else 1."""
+    if _key_refused(error):
+        console.print("[red]Login refused: DuckDice does not know this API key. Rotate it "
+                      "(duckctl key rotate default) and start again.[/]")
+        sys.exit(EXIT_LOGIN_REFUSED)
+    detail = f": {_redact(error)}" if APP_ENV != "production" else ""
+    console.print(f"[red]Connection failed{detail}. Check your settings and try again.[/]")
+    sys.exit(1)
+
+
 def _load_and_connect():
     """Load saved config and fetch fresh balance. Used by --resume and --daemon."""
     if not load_config():
@@ -7144,9 +7171,7 @@ def _load_and_connect():
         console.print(f"[green]Resumed: {state.strategy} on {state.currency.upper()} "
                       f"@ {state.base_bet:.8f} base bet[/]")
     except Exception as e:
-        detail = f": {_redact(e)}" if APP_ENV != "production" else ""
-        console.print(f"[red]Connection failed{detail}. Check your settings and try again.[/]")
-        sys.exit(1)
+        _connect_failed(e)
 
 def main():
     parser = argparse.ArgumentParser(
@@ -7416,9 +7441,7 @@ def main():
                     state.lowest_balance  = bal
                     break
         except Exception as e:
-            detail = f": {_redact(e)}" if APP_ENV != "production" else ""
-            console.print(f"[red]Connection failed{detail}. Check your settings and try again.[/]")
-            sys.exit(1)
+            _connect_failed(e)
 
     elif args.resume or args.daemon:
         _load_and_connect()

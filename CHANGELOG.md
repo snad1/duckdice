@@ -1,5 +1,14 @@
 # Changelog
 
+## CLI v1.23.0, duckctl 3.10 - a refused key stays down (2026-12-04)
+
+- When DuckDice does not know the API key at start (HTTP 401 `Unauthenticated.`), duckdice says `Login refused: DuckDice does not know this API key. Rotate it (duckctl key rotate default) and start again.` and exits 78. The units list 78 in `RestartPreventExitStatus`, so the lane stays down instead of restarting every 10 s; start it again after rotating the key. Any other failure (another error, a server error, the network) still exits 1 and is retried.
+- `install.sh` writes the line into `duckdice.service` and the lane template, `duckctl` writes it into the lane template, and `duckctl update` adds it once to units installed before.
+- `duckctl benchmark --yes` no longer passes `--yes` to the bot, which refused it; the benchmark places no bets, so there is nothing to confirm.
+
+### Tests
+- `tests/test_login_refused.py`: an unknown key exits 78 with the message and no key in the output; another error, a non-JSON 401, a 500 and a network error exit 1; the unit texts in `install.sh` and `duckctl`; `update` adds the line once and leaves the Telegram unit; `benchmark --yes` and `-y` not passed on.
+
 ## CLI v1.22.0 - vault keys as JSON, faucet in the state (2026-12-03)
 
 The dashboard's Keys page reads and writes duckdice's vault through the same documents as WolfBet's, and the dashboard can see faucet mode. Without `--json` the key commands print exactly what they printed before (snapshots taken before the change still match).

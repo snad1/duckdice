@@ -104,6 +104,8 @@ WorkingDirectory=${INSTALL_DIR}
 ExecStart=${INSTALL_DIR}/venv/bin/python3 ${INSTALL_DIR}/duckdice.py --resume --daemon
 Restart=on-failure
 RestartSec=10
+# A refused login (exit 78) stays down until started again.
+RestartPreventExitStatus=78
 StandardOutput=journal
 StandardError=journal
 
@@ -135,6 +137,8 @@ WorkingDirectory=${INSTALL_DIR}
 ExecStart=${INSTALL_DIR}/venv/bin/python3 ${INSTALL_DIR}/duckdice.py --resume --daemon --lane %i
 Restart=on-failure
 RestartSec=10
+# A refused login (exit 78) stays down until started again.
+RestartPreventExitStatus=78
 StandardOutput=journal
 StandardError=journal
 
