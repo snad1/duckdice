@@ -1,5 +1,12 @@
 # Changelog
 
+## CLI v1.23.1 - DECOY as a currency (2026-12-04)
+
+- `currency=decoy` is accepted: DECOY is DuckDice's free play coin, so a lane can place real bets that cost nothing (the API serves its balance and bets like any coin).
+
+### Tests
+- `tests/test_config_schema_dry_run.py`: decoy is a listed choice and a config-set to it is accepted.
+
 ## CLI v1.23.0, duckctl 3.10 - a refused key stays down (2026-12-04)
 
 - When DuckDice does not know the API key at start (HTTP 401 `Unauthenticated.`), duckdice says `Login refused: DuckDice does not know this API key. Rotate it (duckctl key rotate default) and start again.` and exits 78. The units list 78 in `RestartPreventExitStatus`, so the lane stays down instead of restarting every 10 s; start it again after rotating the key. Any other failure (another error, a server error, the network) still exits 1 and is retried.

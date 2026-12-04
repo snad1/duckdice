@@ -21,9 +21,11 @@ if _CASINO not in sys.path:
 
 os.environ.setdefault("APP_ENV", "testing")
 
-import duckdice as dd  # noqa: E402
-from tg import engine as tg_engine, handlers as tg_handlers, bot as tg_bot  # noqa: E402
-import tg  # noqa: E402
+import duckdice as dd
+import tg
+from tg import bot as tg_bot
+from tg import engine as tg_engine
+from tg import handlers as tg_handlers
 
 
 def _strip_ansi(s: str) -> str:
@@ -49,7 +51,7 @@ def _mk_engine(db):
 
 # ── VERSION ───────────────────────────────────────────────
 def test_cli_version():
-    assert dd.VERSION == "1.23.0"
+    assert dd.VERSION == "1.23.1"
 
 
 def test_tg_version():

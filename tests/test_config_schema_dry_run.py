@@ -211,6 +211,12 @@ def test_every_listed_choice_is_accepted_and_nothing_else(env, capsys, key):
     assert code == 2 and doc["error"]["code"] == "invalid_value"
 
 
+def test_the_free_play_coin_decoy_is_a_currency(env, capsys):
+    assert "decoy" in dd._CONFIG_VALUE_RULES["currency"]["choices"]
+    doc, code = _dry(env, capsys, "currency=decoy")
+    assert code == 0 and doc["base"][0]["new"] == "decoy"
+
+
 @pytest.mark.parametrize("key", _CLAMP_KEYS)
 def test_clamp_bounds_are_the_ones_the_validator_uses(env, capsys, key):
     lo, hi = dd._rule_bounds(key)
