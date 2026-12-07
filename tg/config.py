@@ -23,8 +23,10 @@ APP_ENV    = os.environ.get("APP_ENV", "production")
 BOT_TOKEN  = bot_token()
 DATA_DIR   = os.environ.get("DUCKDICE_TG_DATA", os.path.expanduser("~/.duckbot_tg"))
 API_BASE   = os.environ.get("DUCKDICE_API_BASE", "https://duckdice.io/api")
-WEB_URL    = os.environ.get("DUCKDICE_WEB_URL", "")          # e.g. http://IP:8002
-WEB_SECRET = os.environ.get("DUCKDICE_WEB_SECRET_KEY", "")   # must match web app
+
+# Dashboard sign-in for /web: no link is sent until both are set.
+DASHBOARD_URL    = os.environ.get("DUCKDICE_DASHBOARD_URL", "")          # e.g. https://dash.example.com
+DASHBOARD_SECRET = os.environ.get("DUCKDICE_TG_DASHBOARD_SECRET", "")    # the dashboard's tg_login_secret
 
 # ── Rate limit tiers: seconds between bets ───────────────
 TIERS = {

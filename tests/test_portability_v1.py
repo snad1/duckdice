@@ -55,7 +55,7 @@ def test_cli_version():
 
 
 def test_tg_version():
-    assert tg.VERSION == "1.12.0"
+    assert tg.VERSION == "1.13.0"
 
 
 # ── PRAGMAs ───────────────────────────────────────────────

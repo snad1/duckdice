@@ -1,18 +1,14 @@
-"""Security hotfixes: web credentials, per-user authz, owner gate, finite limits.
+"""Security hotfixes: owner gate, finite limits.
 
 Run: APP_ENV=testing .venv-test/bin/python -m pytest duckdice/tests/test_security_hotfix.py -q
 """
 
 import asyncio
 import os
-import sqlite3
 import sys
 import types
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from jose import jwt
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
@@ -21,125 +17,8 @@ if _ROOT not in sys.path:
 
 import duckdice as cli  # noqa: E402
 from tg import handlers as tg_handlers  # noqa: E402
-from web import auth as web_auth  # noqa: E402
-from web import bot_db as web_bot_db  # noqa: E402
-from web import config as web_config  # noqa: E402
-from web import database as web_db  # noqa: E402
-from web.routes import api as web_api  # noqa: E402
 
 OWNER_ID = 4242
-USER_ID = 111
-OTHER = 222
-SESSION_ID = 1
-
-USER_ROUTES = [
-    f"/api/users/{USER_ID}/sessions",
-    f"/api/users/{USER_ID}/sessions/csv",
-    f"/api/users/{USER_ID}/sessions/{SESSION_ID}",
-    f"/api/users/{USER_ID}/sessions/{SESSION_ID}/bets",
-    f"/api/users/{USER_ID}/sessions/{SESSION_ID}/bets/csv",
-    f"/api/users/{USER_ID}/sessions/{SESSION_ID}/chart",
-]
-
-
-class TestWebCredentials:
-    @pytest.mark.parametrize("secret_key,admin_pass", [
-        ("change-me-to-a-random-64-char-string", "a-strong-password"),
-        ("x" * 31, "a-strong-password"),
-        ("s" * 40, "changeme123"),
-        ("s" * 40, "short-pass1"),
-    ])
-    def test_weak_pair_refused(self, secret_key, admin_pass):
-        with pytest.raises(ValueError):
-            web_config.Settings(_env_file=None, secret_key=secret_key, admin_pass=admin_pass)
-
-    def test_strong_pair_accepted(self):
-        settings = web_config.Settings(
-            _env_file=None, secret_key="s" * 40, admin_pass="a-strong-password")
-        assert settings.admin_pass == "a-strong-password"
-
-
-def _bot_db(data_dir, user_id):
-    user_dir = os.path.join(data_dir, str(user_id))
-    os.makedirs(user_dir, exist_ok=True)
-    conn = sqlite3.connect(os.path.join(user_dir, DB_FILENAME))
-    conn.executescript(
-        """
-        CREATE TABLE sessions (id INTEGER PRIMARY KEY, total_bets INTEGER, profit REAL,
-                               wins INTEGER, losses INTEGER, strategy TEXT,
-                               wagered REAL, started_at TEXT, ended_at TEXT);
-        CREATE TABLE bets (
-            id INTEGER PRIMARY KEY, session_id INTEGER, timestamp TEXT, amount REAL,
-            multiplier REAL, multiplier_target REAL, bet_value REAL, rule TEXT,
-            result_value REAL, result_display TEXT, state TEXT, profit REAL,
-            balance_after REAL
-        );
-        """
-    )
-    conn.execute("INSERT INTO sessions (id, total_bets, profit) VALUES (1, 0, 0.0)")
-    conn.execute(
-        "INSERT INTO bets (id, session_id, timestamp, amount, multiplier,"
-        " multiplier_target, state) VALUES (1, 1, '2026-11-15T10:00:00', 1.0, 2.0, 2.0, 'win')"
-    )
-    conn.commit()
-    conn.close()
-
-
-DB_FILENAME = "duckdice.db"
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(web_config.settings, "db_path", str(tmp_path / "web.db"))
-    data_dir = tmp_path / "botdata"
-    _bot_db(data_dir, USER_ID)
-    _bot_db(data_dir, OTHER)
-    monkeypatch.setattr(web_config.settings, "bot_data_dir", str(data_dir))
-    web_db.init_db()
-
-    app = FastAPI()
-    app.include_router(web_api.router)
-    return TestClient(app)
-
-
-def _token(subject, role):
-    jti = web_db.create_web_session("test", subject, "2099-01-01T00:00:00+00:00")
-    return web_auth.create_token(subject=subject, role=role, jti=jti)
-
-
-@pytest.mark.parametrize("path", USER_ROUTES)
-def test_owner_reads_own_data(client, path):
-    client.cookies.set(web_auth.COOKIE_NAME, _token(f"tg:{USER_ID}", "tg_user"))
-    assert client.get(path).status_code == 200
-
-
-@pytest.mark.parametrize("path", [p.replace(str(USER_ID), str(OTHER)) for p in USER_ROUTES])
-def test_other_user_is_forbidden(client, path):
-    client.cookies.set(web_auth.COOKIE_NAME, _token(f"tg:{USER_ID}", "tg_user"))
-    assert client.get(path).status_code == 403
-
-
-@pytest.mark.parametrize("path", USER_ROUTES)
-def test_admin_reads_any_user(client, path):
-    client.cookies.set(web_auth.COOKIE_NAME, _token("admin:1", "admin"))
-    assert client.get(path).status_code == 200
-
-
-def test_token_without_jti_rejected(client):
-    token = jwt.encode(
-        {"sub": f"tg:{USER_ID}", "role": "tg_user", "exp": 4102444800},
-        web_config.settings.secret_key, algorithm="HS256")
-    client.cookies.set(web_auth.COOKIE_NAME, token)
-    assert client.get(f"/api/users/{USER_ID}/sessions").status_code == 401
-
-
-def test_bot_db_exports_a_bound_connect_ro(tmp_path, monkeypatch):
-    data_dir = tmp_path / "botdata"
-    _bot_db(data_dir, USER_ID)
-    monkeypatch.setattr(web_config.settings, "bot_data_dir", str(data_dir))
-    conn = web_bot_db._connect_ro(USER_ID)
-    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1
-    conn.close()
 
 
 class TestOwnerGate:
@@ -197,17 +76,6 @@ class TestFiniteLimits:
     def test_set_parser_accepts_numbers(self):
         assert tg_handlers._finite("2.5") == 2.5
         assert tg_handlers._finite("7", int) == 7
-
-
-class TestSecretRendering:
-    def test_admin_route_declares_the_secret_keys(self):
-        from web.routes import admin_routes
-        assert {"api_key", "token", "proxy"} <= admin_routes.CONFIG_SECRET_KEYS
-
-    def test_template_masks_them(self):
-        template = open(os.path.join(_ROOT, "web/templates/admin/user_detail.html"), encoding="utf-8").read()
-        assert "key in secret_keys" in template
-        assert "hidden" in template
 
 
 class TestCtlUpdate:
