@@ -180,7 +180,8 @@ def test_schema_defaults_and_lanes(env, capsys):
     assert doc["lanes"] == {"count": {"min": 1, "max": dd.lanes_max(_CONFIG)},
                             "split": {"choices": ["none", "budget", "bet", "both"]},
                             "override_lanes": {"min": 2, "max": dd.LANE_ID_MAX},
-                            "unset_values": ["default", "unset", "inherit"]}
+                            "unset_values": ["default", "unset", "inherit"],
+                            "presets": {"name_pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"}}
 
 
 def _dry(env, capsys, *pairs):
@@ -443,3 +444,9 @@ def test_one_lane_while_faucet_is_on_is_fine(env, capsys):
     _faucet_on()
     doc, code = _dry(env, capsys, "lanes=1", "maxloss=0.01")
     assert code == 0 and doc["base"][0]["key"] == "lanes"
+
+
+def test_a_config_change_reaches_lane_2_while_lane_1_is_down(env):
+    os.remove(dd.PID_PATH)
+    assert dd.cmd_config_set(["maxloss=0.01"]) == 0
+    assert (LANE2_PID, signal.SIGHUP) in env["kills"]

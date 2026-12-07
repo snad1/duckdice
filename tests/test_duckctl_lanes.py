@@ -7,7 +7,12 @@ config-after.json over the config when asked, so the lane delta is the one duckd
 import json
 
 from tests.test_wolfbet_sync_e7 import (  # noqa: F401  # env is a fixture
-    _after, _config, _ctl, _log, _units, env,
+    _after,
+    _config,
+    _ctl,
+    _log,
+    _units,
+    env,
 )
 
 
@@ -267,15 +272,78 @@ def test_reset_moves_the_wal_with_the_database_and_drops_session_end_requests(en
     assert _gone(env, left) and not (h / ".duckdice_autobot.db").exists()
 
 
-def test_restarting_lane_one_also_brings_up_lanes_that_are_not_running(env):
+def test_restarting_lane_one_brings_up_no_other_lane(env):
     _config(env, lanes=3)
     _running(env, "duckdice", "duckdice-lane@2")
     res = _ctl(env, "restart", "1")
     assert res.returncode == 0, res.stderr
-    log = _log(env, "systemctl.log")
-    assert "restart duckdice\n" in log and "enable --now duckdice-lane@3" in log
+    assert _log(env, "systemctl.log").splitlines() == [
+        "--user restart duckdice", "--user is-active duckdice"]
+
+
+def _stopped_registry(env, stopped):
+    (env["home"] / ".duckdice_autobot.json").write_text(json.dumps(
+        {"base_bet": 0.001, "lanes": {"split": "none", "next_id": 4, "items": {
+            str(k): {"name": f"Lane {k}", "enabled": True, "overrides": {},
+                     **({"stopped": True} if k in stopped else {})}
+            for k in (1, 2, 3)}}}))
+
+
+def test_stopping_a_lane_marks_it_and_disables_its_unit(env):
+    _config(env, lanes=3)
+    _running(env, "duckdice", "duckdice-lane@2", "duckdice-lane@3")
+    res = _ctl(env, "stop", "2")
+    assert res.returncode == 0, res.stderr
+    assert "--lane-stopped 2 on" in _log(env, "py.log")
+    assert "duckdice-lane@2.enabled" not in _units(env)
+    assert "duckdice-lane@2.active" not in _units(env)
     assert "duckdice-lane@3.active" in _units(env)
-    assert "restart duckdice-lane@2" not in log and "stop duckdice-lane@2" not in log
+
+
+def test_starting_a_lane_clears_the_mark_and_enables_only_that_unit(env):
+    _config(env, lanes=3)
+    res = _ctl(env, "start", "2")
+    assert res.returncode == 0, res.stderr
+    assert "--lane-stopped 2 off" in _log(env, "py.log")
+    assert {"duckdice-lane@2.enabled", "duckdice-lane@2.active"} <= _units(env)
+    assert "duckdice-lane@3.active" not in _units(env)
+
+
+def test_a_bot_start_leaves_a_lane_stopped_by_hand_down(env):
+    _stopped_registry(env, stopped={2})
+    res = _ctl(env, "start")
+    assert res.returncode == 0, res.stderr
+    assert "duckdice-lane@3.active" in _units(env)
+    assert "duckdice-lane@2.active" not in _units(env)
+
+
+def test_lane_remove_drops_the_pause_marker(env):
+    _config(env, lanes=3)
+    marker = env["home"] / ".duckdice_autobot.lane3.paused"
+    marker.touch()
+    assert _ctl(env, "lane", "remove", "3").returncode == 0
+    assert not marker.exists()
+
+
+def test_reset_stops_lanes_while_lane_one_is_down(env):
+    _config(env, lanes=2)
+    (env["home"] / ".duckdice_autobot.db").write_text("x")
+    _running(env, "duckdice-lane@2")
+    res = _ctl(env, "reset", "--yes")
+    assert res.returncode == 0, res.stderr
+    assert "Daemon stopped." in res.stdout
+    assert "--user stop duckdice-lane@2" in _log(env, "systemctl.log")
+
+
+def test_resume_clears_the_pause_of_a_lane_that_is_not_running(env):
+    _config(env, lanes=3)
+    (env["home"] / ".duckdice_autobot.lane2.paused").touch()
+    (env["home"] / ".duckdice_autobot.lane3.paused").touch()
+    res = _ctl(env, "resume", "2")
+    assert res.returncode == 0, res.stderr
+    assert "lane 2: not running; it starts unpaused" in res.stdout
+    assert not (env["home"] / ".duckdice_autobot.lane2.paused").exists()
+    assert (env["home"] / ".duckdice_autobot.lane3.paused").exists()
 
 
 def test_stopping_lane_one_touches_no_other_lane(env):

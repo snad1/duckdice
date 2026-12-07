@@ -70,7 +70,8 @@ try:
 except Exception:
     cfg = {}
 reg = lane_registry(cfg)
-print(" ".join(str(k) for k in sorted(reg) if sys.argv[1] == "all" or reg[k]["enabled"]))' "${3:-enabled}" ;;
+print(" ".join(str(k) for k in sorted(reg) if sys.argv[1] == "all"
+               or (reg[k]["enabled"] and not (sys.argv[1] == "autostart" and reg[k].get("stopped")))))' "${3:-enabled}" ;;
 esac
 exit 0
 '''
@@ -123,7 +124,7 @@ def test_scripts_parse():
 
 
 def test_version_constant_is_grep_parsable():
-    assert "\nDUCKCTL_VERSION=3.10\n" in _CTL.read_text()
+    assert "\nDUCKCTL_VERSION=3.11\n" in _CTL.read_text()
 
 
 @pytest.mark.parametrize("cmd", [
@@ -157,7 +158,7 @@ def test_pass_through_calls_the_bot_flag(env, args, flags):
 
 
 def test_version_prints_the_ctl_version(env):
-    assert "duckctl v3.10" in _ctl(env, "version").stdout
+    assert "duckctl v3.11" in _ctl(env, "version").stdout
 
 
 def test_config_set_without_pairs_shows_usage(env):
@@ -385,7 +386,7 @@ def test_update_autostashes_reinstalls_and_restarts_what_ran():
 def test_refresh_installs_a_newer_repo_copy(env, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    newer = _CTL.read_text().replace("\nDUCKCTL_VERSION=3.10\n", "\nDUCKCTL_VERSION=9.9\n")
+    newer = _CTL.read_text().replace("\nDUCKCTL_VERSION=3.11\n", "\nDUCKCTL_VERSION=9.9\n")
     (repo / "duckctl").write_text(newer)
     local_bin = env["home"] / ".local" / "bin"
     local_bin.mkdir(parents=True)
@@ -395,7 +396,7 @@ def test_refresh_installs_a_newer_repo_copy(env, tmp_path):
 
     res = _ctl(env, "refresh", cwd=repo)
 
-    assert "duckctl 3.10 -> 9.9 installed at" in res.stdout
+    assert "duckctl 3.11 -> 9.9 installed at" in res.stdout
     assert installed.read_text() == newer
     assert stat.S_IMODE(installed.stat().st_mode) == 0o755
     assert "already current" in _ctl(env, "refresh", cwd=repo).stdout

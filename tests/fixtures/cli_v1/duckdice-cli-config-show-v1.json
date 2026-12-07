@@ -147,6 +147,54 @@
           },
           "additionalProperties": false
         },
+        "presets": {
+          "type": "object",
+          "description": "Named presets a lane may run from: {name: {key: value}}, secrets masked like lane_overrides.",
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9_-]{0,31}$": {
+              "type": "object",
+              "properties": {
+                "proxy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[^@]*$",
+                  "description": "scheme://host[:port] only; userinfo is never printed"
+                },
+                "events_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[^@]*$",
+                  "description": "scheme://host[:port] only; userinfo is never printed"
+                }
+              },
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "lane_presets": {
+          "type": "object",
+          "description": "The preset each lane runs from; a lane not listed runs from Base.",
+          "patternProperties": {
+            "^[0-9]+$": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+            }
+          },
+          "additionalProperties": false
+        },
         "config_file": {
           "anyOf": [
             {

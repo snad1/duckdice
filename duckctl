@@ -24,7 +24,7 @@ DB="$HOME/.duckdice_autobot.db"
 SCRIPT_NAME="duckctl"
 # Grep-parsed by update / refresh / doctor to spot an installed copy older
 # than the repo copy: keep the format `DUCKCTL_VERSION=X.Y`.
-DUCKCTL_VERSION=3.10
+DUCKCTL_VERSION=3.11
 
 usage() {
     echo ""
@@ -173,12 +173,13 @@ UNITEOF
     systemctl --user daemon-reload
 }
 
-# Start and boot-enable every enabled lane 2+; stop and disable the disabled ones.
+# Start and boot-enable every enabled lane 2+ the owner did not stop by hand; stop and
+# disable the rest.
 # With --no-start the enabled lanes are only boot-enabled (bot stopped).
 sync_lanes() {
     local k enabled now="--now"
     [ "${1:-}" = "--no-start" ] && now=""
-    enabled=" $(lane_ids) "
+    enabled=" $(lane_ids autostart) "
     [ "$enabled" = " 1 " ] || ensure_lane_unit
     for k in $(lane_ids all); do
         [ "$k" -gt 1 ] || continue
@@ -243,6 +244,17 @@ cmd_lane_unit() {
     fi
     unit=$(lane_unit "$k")
     [ "$k" -eq 1 ] || ensure_lane_unit
+    # Lanes 2+ remember a stop by hand, so a bot start, restart or reboot leaves them down
+    # until this lane is started again.
+    if [ "$k" -gt 1 ]; then
+        if [ "$verb" = stop ]; then
+            "$PYTHON" "$BOT" --lane-stopped "$k" on >/dev/null 2>&1 || true
+            systemctl --user disable "$unit" >/dev/null 2>&1 || true
+        else
+            "$PYTHON" "$BOT" --lane-stopped "$k" off >/dev/null 2>&1 || true
+            systemctl --user enable "$unit" >/dev/null 2>&1 || true
+        fi
+    fi
     systemctl --user "$verb" "$unit" 2>/dev/null || true
     [ "$verb" = stop ] || sleep 1
     state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
@@ -260,11 +272,6 @@ cmd_lane_unit() {
             case "$state" in inactive|failed) ;; *) echo "Lane $k is still $state." >&2; exit 1 ;; esac
             echo "Lane $k stopped. Other lanes keep betting." ;;
     esac
-    # Lanes 2+ run beside lane 1: bringing lane 1 up starts the enabled lanes that are not
-    # running yet, and leaves the running ones alone.
-    if [ "$k" -eq 1 ] && [ "$verb" != stop ]; then
-        sync_lanes
-    fi
 }
 
 lane_split_mode() {
@@ -393,13 +400,23 @@ cmd_key() {
     esac
 }
 
-# A removed lane's state, pid, run and session-end files, once its unit is stopped; its
+# A paused lane keeps this marker, so it starts paused again after any restart.
+lane_pause_file() {
+    if [ "$1" -le 1 ]; then
+        echo "$HOME/.duckdice_autobot.paused"
+    else
+        echo "$HOME/.duckdice_autobot.lane$1.paused"
+    fi
+}
+
+# A removed lane's state, pid, run, session-end and pause files, once its unit is stopped; its
 # history stays in the database.
 forget_lane_files() {
     local k=$1
     [ "$k" -gt 1 ] || return 0
     rm -f "$HOME/.duckdice_autobot_live.lane$k.json" "$HOME/.duckdice_autobot.lane$k.pid" \
-          "$HOME/.duckdice_run.lane$k.json" "$HOME/.duckdice_autobot.lane$k.drain"
+          "$HOME/.duckdice_run.lane$k.json" "$HOME/.duckdice_autobot.lane$k.drain" \
+          "$(lane_pause_file "$k")"
 }
 
 # Add, remove or rename one lane; every other lane keeps betting.
@@ -512,7 +529,18 @@ cmd_signal() {
             echo "lane $k: could not signal pid $pid" >&2
         fi
     done
-    if [ "$matched" -eq 0 ]; then
+    # Resuming a lane that is not running still means it must start unpaused.
+    local cleared=0 marker
+    if [ "$verb" = resume ]; then
+        for k in $lanes; do
+            marker=$(lane_pause_file "$k")
+            [ -f "$marker" ] || continue
+            rm -f "$marker"
+            [ -f "$(lane_pid_file "$k")" ] || echo "lane $k: not running; it starts unpaused"
+            cleared=$((cleared + 1))
+        done
+    fi
+    if [ "$matched" -eq 0 ] && [ "$cleared" -eq 0 ]; then
         echo "No running lane matched." >&2
         exit 1
     fi
@@ -779,10 +807,13 @@ cmd_reset() {
     sess=$(sqlite3 "$DB" "SELECT COUNT(*) FROM sessions" 2>/dev/null || echo "?")
     bets=$(sqlite3 "$DB" "SELECT COALESCE(SUM(total_bets),0) FROM sessions" 2>/dev/null || echo "?")
     size=$(du -h "$DB" | awk '{print $1}')
-    local was_running=0
-    if systemctl --user is-active --quiet "$SERVICE" 2>/dev/null; then
-        was_running=1
-    fi
+    # Every lane writes this database, so any lane still running counts, not only lane 1.
+    local was_running=0 k
+    for k in $(lane_ids all); do
+        if systemctl --user is-active --quiet "$(lane_unit "$k")" 2>/dev/null; then
+            was_running=1
+        fi
+    done
     if [ "$yes" = "0" ]; then
         echo "This will ARCHIVE (not delete) your statistics and start fresh:"
         echo "  sessions: $sess   bets: $bets   db size: $size"

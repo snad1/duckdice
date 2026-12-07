@@ -458,9 +458,9 @@ def test_preset_round_trip_advanced_fields():
     assert s.streak_delay_loss == (3, 0.5) and s.streakbet_loss == (5, 0.25)
     assert s.streak_delay_win == (0, 0.0)
     assert s.basebet_pct == 0.0 and s.milestone_bets == 250
-    assert (s.proxy, s.purge_days, s.db_write_mode) == ("https://h:1", 9, "sync")
-    raw = json.load(open(cg.PRESET_PATH))["adv"]
+    raw = json.load(open(cg.CONFIG_PATH))["presets"]["adv"]
     assert raw["streak_delay_loss"] == "3:0.5" and raw["streak_delay_win"] is None
+    assert not {"proxy", "purge_days", "db_write_mode"} & set(raw)
 
 
 @pytest.mark.parametrize("param, value, attr, expect", [

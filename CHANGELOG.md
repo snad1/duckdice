@@ -1,5 +1,38 @@
 # Changelog
 
+## CLI v1.24.0, duckctl 3.11 - presets, readable config, lanes that stay stopped, a lane that never sits idle on a locked database (2026-12-07)
+
+Mirrors WolfBet v2.65.1 to v2.69.0 and wolfctl 3.29. Needs casino-shared 0.16.0; with an older one the bot stops at start with `casino-shared 0.16.0 or newer is needed: run duckctl update`.
+
+**Database.**
+- A new session waits for the database when another lane holds it locked (0.5 s up to 5 s, about 2 min in all) and shows `Waiting for the database (another lane is writing)...`. Locked too long, or another database error, still raises.
+- An error the betting loop does not handle stops the lane with `STOPPED: internal error: <reason>` in status and `last_error`, and logs the traceback. A crash in any other thread is logged too.
+- Only lane 1 runs the hourly bet purge, in batches of 5,000 rows with no `VACUUM` (casino-shared `purge_live_bets`). The startup purge no longer VACUUMs.
+- Every connection sets `journal_size_limit` (64 MB), so the WAL file is cut back after each checkpoint that resets it.
+
+**Lanes keep their own stop and pause.**
+- `duckctl stop K` (lanes 2+) marks the lane stopped in the registry and disables its unit. A later `duckctl start`, `restart`, update or reboot leaves it down. `duckctl start K` and `restart K` clear the mark and enable the unit.
+- `duckctl start 1` and `restart 1` touch lane 1 only.
+- A remote pause (`SIGUSR1`) writes `~/.duckdice_autobot.paused` (lane K: `.laneK.paused`, mode 0600) and resume (`SIGUSR2`) removes it. A daemon reads it once at start, so a restart no longer resumes betting. It is never read or written per bet. `duckctl resume K` on a lane that is not running clears its pause and says so. `duckctl lane remove K` deletes it.
+- `duckctl reset` stops every running lane before it archives the database, not only when lane 1 runs.
+- New `--lane-ids autostart` and `--lane-stopped K on|off`, used by duckctl.
+
+**Readable config.** `--config-schema` gives each key a plain `title` and a section `group` (Strategy, Game, Bet size, Stops, Restarts, Pacing, Milestones, Account and connection, System), in the order the dashboard's Config page shows them, from one `_CONFIG_LAYOUT` table. Help for the `N:X` fields, `db_write_mode`, `rule` and `strategy_key` says what they do and how to turn them off. No `choice_labels`: config-set takes no strategy or game key here.
+
+**Presets.**
+- The config gets a `presets` block: `{name: {key: value}}` (names a-z, 0-9, `_`, `-`, up to 32; at most 50). A preset holds lane settings only; a plain proxy URL is never kept.
+- A lane, lane 1 included, may run from a preset: Base, then the preset, then its own overrides, then the bet split. A lane whose preset is gone runs from Base.
+- `--config-set`: `preset.NAME.KEY=VALUE`, `preset.NAME.KEY=default`, `preset.NAME=delete` (refused while a lane uses it) and `laneK.preset=NAME|default`. Lanes on an edited preset reload; restart keys wait for each lane's restart.
+- `--config-show --json` adds `presets` and `lane_presets`; `--config-set --dry-run --json` adds `presets` rows and lists every lane a preset change moves; `--config-schema` lists `lanes.presets.name_pattern`.
+- Base is loaded on its own by `--config-show`, `--config-set` and the wizard, so a lane 1 preset is never written into Base. `--config-show` therefore shows the saved base bet, not lane 1's share under the bet split.
+- The wizard's presets use the same block. On first use the old presets file is imported once (lane settings only, a name already in the config wins) and renamed `.imported`.
+
+**Not ported, and why.** Seed rotation (v2.66.0): DuckDice places one bet per request with no server-held auto-bet and no nonce cap. The Martingale growth check (v2.69.0): this bot raises the bet on the exact amount and rounds only when sending, so a 1-unit base at 1.26 still grows (1, 1, 2, 2, 3, ... units). Limbo payout scale (v2.70.0): no Limbo here.
+
+**Tests**: `tests/test_db_lock_recovery.py`, `tests/test_lane_isolation.py`, `tests/test_config_layout.py`, `tests/test_presets.py`; ctl lane tests for stop, start, bot start, lane remove, resume and reset. The config contract copies (with their SHA-256) gain `title`, `group` and the preset fields; the `config_show` snapshot has the new help. Version pins updated.
+
+`VERSION` `1.23.1` -> `1.24.0`; duckctl `3.10` -> `3.11`.
+
 ## CLI v1.23.1 - DECOY as a currency (2026-12-04)
 
 - `currency=decoy` is accepted: DECOY is DuckDice's free play coin, so a lane can place real bets that cost nothing (the API serves its balance and bets like any coin).
