@@ -154,6 +154,77 @@
           },
           "additionalProperties": false
         },
+        "presets": {
+          "type": "object",
+          "description": "Changes to named presets; a row with key preset and removed=true deletes the preset. Lanes running from a changed preset are listed under lanes.",
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9_-]{0,31}$": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "old",
+                  "new",
+                  "apply",
+                  "removed"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "old": {},
+                  "new": {},
+                  "apply": {
+                    "enum": [
+                      "live",
+                      "restart"
+                    ]
+                  },
+                  "removed": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "key": {
+                          "enum": [
+                            "proxy",
+                            "events_url"
+                          ]
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "old": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[^@]*$",
+                          "description": "scheme://host[:port] only; userinfo is never printed"
+                        },
+                        "new": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[^@]*$",
+                          "description": "scheme://host[:port] only; userinfo is never printed"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         "warnings": {
           "type": "array",
           "items": {

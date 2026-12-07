@@ -93,6 +93,14 @@
           },
           "help": {
             "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "description": "Plain field name for the Config page."
+          },
+          "group": {
+            "type": "string",
+            "description": "Config page section; keys come in section order."
           }
         },
         "additionalProperties": false
@@ -159,6 +167,19 @@
           "items": {
             "type": "string"
           }
+        },
+        "presets": {
+          "type": "object",
+          "description": "Present when the bot runs lanes from named presets: preset.NAME.KEY=VALUE, preset.NAME=delete and laneK.preset=NAME (lane 1 too) are accepted, NAME matching name_pattern.",
+          "required": [
+            "name_pattern"
+          ],
+          "properties": {
+            "name_pattern": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
