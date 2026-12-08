@@ -1,5 +1,15 @@
 # Changelog
 
+## CLI v1.25.0 - lane 1 takes its own values (2026-12-08)
+
+- Lane 1 takes its own values, like every other lane: `--config-set lane1.KEY=VALUE` sets one, `lane1.KEY=default` drops it. Lane 1 runs Base, then its preset, then its own values. Base itself is unchanged.
+- `--config-schema` reports `lanes.override_lanes.min` 1, so the dashboard shows a Lane 1 tab.
+- Adding a lane as a copy of lane 1 copies lane 1's own values too.
+- Needs casino-shared 0.19.0 (it reads lane 1's values). No live lane has lane 1 values today, so nothing changes until one is set.
+- **Rollback:** revert this commit and casino-shared 0.19.0. Lane 1 values saved in the meantime are then ignored again.
+
+**Tests**: lane 1's own value beats its preset, shows in config-show, is copied by lane add and drops back to the preset on `default`; `lane0` is refused; schema min 1.
+
 ## duckctl 3.12 / TG v1.13.0 - the old web is removed (2026-12-07)
 
 - `web/` is deleted: the FastAPI app, its `install.sh`, its requirements and its templates. The casino dashboard serves its pages.

@@ -179,7 +179,7 @@ def test_schema_defaults_and_lanes(env, capsys):
     assert "api_key" not in keys and "custom_rules_text" not in keys
     assert doc["lanes"] == {"count": {"min": 1, "max": dd.lanes_max(_CONFIG)},
                             "split": {"choices": ["none", "budget", "bet", "both"]},
-                            "override_lanes": {"min": 2, "max": dd.LANE_ID_MAX},
+                            "override_lanes": {"min": 1, "max": dd.LANE_ID_MAX},
                             "unset_values": ["default", "unset", "inherit"],
                             "presets": {"name_pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"}}
 

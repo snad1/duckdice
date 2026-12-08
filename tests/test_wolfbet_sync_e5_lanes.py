@@ -21,9 +21,9 @@ import time
 from pathlib import Path
 
 import pytest
+from shared.core.session_rules import should_restart
 
 import duckdice as dd
-from shared.core.session_rules import should_restart
 
 from .fakes import FakeCasino
 
@@ -225,7 +225,7 @@ def test_config_set_forbidden_lane_key_exits_2(saved_config, key):
 
 
 @pytest.mark.parametrize("pairs", [["lanes=0"], ["lanes=11"], ["lanes=x"],
-                                   ["lane1.maxloss=1"], ["lane100.maxloss=1"],
+                                   ["lane0.maxloss=1"], ["lane100.maxloss=1"],
                                    ["lane_split=half"], ["lane2.lane_split=bet"],
                                    ["lane2.maxloss=abc"], ["lane2.nope=1"],
                                    ["lanes=2", "lane2.nope=1"]])
