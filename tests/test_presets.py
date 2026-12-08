@@ -86,3 +86,17 @@ def test_old_presets_are_imported_once_without_proxy_or_system_keys(env):
 def test_the_schema_says_the_bot_takes_presets():
     pattern = bot._config_schema_data()["lanes"]["presets"]["name_pattern"]
     assert pattern == bot.PRESET_NAME_RE.pattern
+
+
+def test_lane_one_takes_its_own_values_on_top_of_its_preset(env):
+    assert _set("preset.slow.bet_delay=0.5", "lane1.preset=slow", "lane1.bet_delay=0.25") == 0
+    raw = _raw()
+    assert bot.lane_config(raw, 1, bot._LANE_FORBIDDEN_KEYS)[0]["bet_delay"] == 0.25
+    assert raw.get("bet_delay") != 0.25
+    assert bot._config_show_data()["lane_overrides"]["1"] == {"bet_delay": 0.25}
+    bot.cmd_lane_add("copy-of-1")
+    raw = _raw()
+    copy = next(e for e in raw["lanes"]["items"].values() if e["name"] == "copy-of-1")
+    assert copy["overrides"] == {"bet_delay": 0.25}
+    assert _set("lane1.bet_delay=default") == 0
+    assert bot.lane_config(_raw(), 1, bot._LANE_FORBIDDEN_KEYS)[0]["bet_delay"] == 0.5
