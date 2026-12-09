@@ -20,6 +20,8 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta
+from importlib import import_module
+from importlib.util import find_spec
 from logging.handlers import TimedRotatingFileHandler
 
 from shared.core.database import cleanup_old_bets
@@ -46,19 +48,7 @@ try:
 except ImportError:
     pass  # fallback: input() still works, just no line editing
 
-try:
-    import requests
-    from rich import box
-    from rich.align import Align
-    from rich.console import Console, Group
-    from rich.layout import Layout
-    from rich.markup import escape
-    from rich.panel import Panel
-    from rich.prompt import Confirm, Prompt
-    from rich.rule import Rule
-    from rich.table import Table
-    from rich.text import Text
-except ImportError:
+if find_spec("requests") is None or find_spec("rich") is None:
     print("Missing dependencies. Run:  pip install requests rich")
     sys.exit(1)
 
@@ -119,6 +109,7 @@ try:
         split_registry_pairs,
         take_drain,
     )
+    from shared.core.lazy import LazyGlobal
     from shared.core.vault import (
         KEY_ID_RE,
         Vault,
@@ -128,8 +119,23 @@ try:
         vault_secret,
     )
 except ImportError:
-    print("casino-shared 0.16.0 or newer is needed: run duckctl update", file=sys.stderr)
+    print("casino-shared 0.20.0 or newer is needed: run duckctl update", file=sys.stderr)
     sys.exit(1)
+
+# Loaded on first use: a short read such as --status --json never needs them.
+requests = LazyGlobal(globals(), "requests", lambda: import_module("requests"))
+box = LazyGlobal(globals(), "box", lambda: import_module("rich.box"))
+Align = LazyGlobal(globals(), "Align", lambda: import_module("rich.align").Align)
+Console = LazyGlobal(globals(), "Console", lambda: import_module("rich.console").Console)
+Group = LazyGlobal(globals(), "Group", lambda: import_module("rich.console").Group)
+Layout = LazyGlobal(globals(), "Layout", lambda: import_module("rich.layout").Layout)
+escape = LazyGlobal(globals(), "escape", lambda: import_module("rich.markup").escape)
+Panel = LazyGlobal(globals(), "Panel", lambda: import_module("rich.panel").Panel)
+Confirm = LazyGlobal(globals(), "Confirm", lambda: import_module("rich.prompt").Confirm)
+Prompt = LazyGlobal(globals(), "Prompt", lambda: import_module("rich.prompt").Prompt)
+Rule = LazyGlobal(globals(), "Rule", lambda: import_module("rich.rule").Rule)
+Table = LazyGlobal(globals(), "Table", lambda: import_module("rich.table").Table)
+Text = LazyGlobal(globals(), "Text", lambda: import_module("rich.text").Text)
 from shared.core.run_increment import (
     OFF_VALUES as PI_OFF_VALUES,
 )
@@ -192,7 +198,7 @@ LOG_DIR      = os.environ.get("DUCKDICE_LOG_DIR",      os.path.expanduser("~/.du
 DRAIN_PATH   = os.environ.get("DUCKDICE_DRAIN_PATH", os.path.expanduser("~/.duckdice_autobot.drain"))
 PAUSE_PATH   = os.environ.get("DUCKDICE_PAUSE_PATH", os.path.expanduser("~/.duckdice_autobot.paused"))
 CTL_PATH     = os.environ.get("DUCKDICE_DUCKCTL", os.path.expanduser("~/.local/bin/duckctl"))
-VERSION      = "1.25.0"
+VERSION      = "1.25.1"
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
 # ── Daily rotating logger ──
@@ -1101,7 +1107,16 @@ class BotState:
 
 
 state   = BotState()
-console = Console()
+console = LazyGlobal(globals(), "console", lambda: Console())
+
+
+def _console_to_stderr() -> None:
+    """Send Rich output to stderr, so stdout carries only the JSON document."""
+    global console
+    if isinstance(console, LazyGlobal):
+        console = LazyGlobal(globals(), "console", lambda: Console(file=sys.stderr))
+    else:
+        console.file = sys.stderr
 
 # ══════════════════════════════════════════════════════════
 #  METRICS  (v1.9.0: WolfBet v2.17.0 / v2.30.3-v2.30.5)
@@ -1839,14 +1854,27 @@ def _apply_mutation(changes: dict) -> list:
 # ══════════════════════════════════════════════════════════
 # v1.9.0: every API call goes through one session so the proxy (WolfBet
 # v2.26.0) and connection pooling apply to bets, balance reads and --benchmark.
-_http_session = requests.Session()
+_http_session = LazyGlobal(globals(), "_http_session", lambda: _new_http_session())
 
 
-def _apply_proxy_to_session() -> None:
-    """Route _http_session through state.proxy ({} = direct)."""
+def _apply_proxy_to_session(session=None) -> None:
+    """Route the HTTP session through state.proxy ({} = direct).
+
+    A session not built yet is skipped: it applies the proxy itself when first used.
+    """
+    if session is None:
+        if isinstance(_http_session, LazyGlobal):
+            return
+        session = _http_session
     st = globals().get("state")
     p = getattr(st, "proxy", None)
-    _http_session.proxies = {"http": p, "https": p} if p else {}
+    session.proxies = {"http": p, "https": p} if p else {}
+
+
+def _new_http_session():
+    session = requests.Session()
+    _apply_proxy_to_session(session)
+    return session
 
 
 def _api_url(endpoint: str) -> str:
@@ -7743,7 +7771,7 @@ def main():
         sys.stderr.write("--before works with --stats --json\n")
         sys.exit(2)
     if args.json:
-        console.file = sys.stderr   # stdout carries only the JSON document
+        _console_to_stderr()
 
     # ── Verbose mode ──────────────────────────────────────
     if args.verbose:

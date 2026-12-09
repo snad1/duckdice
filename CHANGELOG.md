@@ -1,5 +1,14 @@
 # Changelog
 
+## CLI v1.25.1 - dashboard reads start faster (2026-12-09)
+
+- requests, rich now load on first use, not at start. A read the dashboard makes (`--lane-ids`, `--status --json`, `--config-show --json`) never loads them, so it costs about 33 ms of CPU locally instead of 77 ms. Output and exit codes are unchanged.
+- The console and the HTTP session are built on first use, once, and then replace their stand-in, so a bet pays nothing extra. The session still takes the saved proxy when it is built.
+- Needs casino-shared 0.20.0 (`shared.core.lazy`); an older install says to run `duckctl update` instead of a traceback.
+- **Rollback:** revert this commit.
+
+**Tests**: `tests/test_lazy_imports.py` (new): the dashboard reads and a JSON error load none of requests or rich; the console and the HTTP session become the real objects on first use.
+
 ## duckctl 3.13 - a stopped TG bot stays stopped (2026-12-09)
 
 - The TG watchdog restarted `duckdice-tg` every 2 minutes whenever its heartbeat was stale, and a stopped or disabled TG bot never writes one. A TG bot with no token then failed and retried every 10 s, all night. The watchdog now acts only while `duckdice-tg` is running, so a stuck TG bot is still restarted and a stopped one is left alone.
