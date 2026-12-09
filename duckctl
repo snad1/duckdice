@@ -24,7 +24,7 @@ DB="$HOME/.duckdice_autobot.db"
 SCRIPT_NAME="duckctl"
 # Grep-parsed by update / refresh / doctor to spot an installed copy older
 # than the repo copy: keep the format `DUCKCTL_VERSION=X.Y`.
-DUCKCTL_VERSION=3.12
+DUCKCTL_VERSION=3.13
 
 usage() {
     echo ""
@@ -1236,6 +1236,14 @@ cmd_update() {
                 && _sd_reload=1
         fi
     done
+    # A watchdog from an older install restarted a stopped TG bot every 2 min.
+    _unit_path="$SYSTEMD_DIR/${TG_SERVICE}-watchdog.service"
+    if [ -f "$_unit_path" ] && ! grep -q 'is-active' "$_unit_path"; then
+        sed -i.bak "s#^ExecStart=/bin/bash -c '#ExecStart=/bin/bash -c 'systemctl --user is-active --quiet ${TG_SERVICE}.service || exit 0; #" "$_unit_path" \
+            && rm -f "$_unit_path.bak" \
+            && echo "Migrated ${TG_SERVICE}-watchdog.service: a stopped TG bot stays stopped" \
+            && _sd_reload=1
+    fi
     if [ "$_sd_reload" = "1" ]; then
         systemctl --user daemon-reload 2>/dev/null || true
     fi

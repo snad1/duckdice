@@ -1,5 +1,13 @@
 # Changelog
 
+## duckctl 3.13 - a stopped TG bot stays stopped (2026-12-09)
+
+- The TG watchdog restarted `duckdice-tg` every 2 minutes whenever its heartbeat was stale, and a stopped or disabled TG bot never writes one. A TG bot with no token then failed and retried every 10 s, all night. The watchdog now acts only while `duckdice-tg` is running, so a stuck TG bot is still restarted and a stopped one is left alone.
+- `install.sh` writes the guarded watchdog. `duckctl update` adds the guard to an older watchdog unit once and reloads systemd.
+- **Rollback:** revert this commit. The migrated watchdog unit keeps its guard, which is harmless; reinstall to drop it.
+
+**Tests**: a stopped TG bot gets no restart; a running one with no heartbeat is restarted; an older watchdog unit gets the guard once over two updates.
+
 ## CLI v1.25.0 - lane 1 takes its own values (2026-12-08)
 
 - Lane 1 takes its own values, like every other lane: `--config-set lane1.KEY=VALUE` sets one, `lane1.KEY=default` drops it. Lane 1 runs Base, then its preset, then its own values. Base itself is unchanged.
