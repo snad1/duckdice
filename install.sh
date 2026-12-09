@@ -181,7 +181,8 @@ EnvironmentFile=${ENV_FILE}
 WantedBy=default.target
 TGSERVICEEOF
 
-# Watchdog: restart TG bot if heartbeat file is stale (catches stuck-but-alive)
+# Watchdog: restart a running TG bot whose heartbeat is stale (catches stuck-but-alive);
+# a stopped TG bot is left alone.
 cat > "$SYSTEMD_DIR/${TG_SERVICE_NAME}-watchdog.service" << WDSERVICEEOF
 [Unit]
 Description=DuckDice Telegram Bot: Stall Watchdog
@@ -189,7 +190,7 @@ After=${TG_SERVICE_NAME}.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'f=/tmp/${TG_SERVICE_NAME}.heartbeat; if [ ! -f "\$f" ] || [ \$(( \$(date +%%s) - \$(stat -c %%Y "\$f") )) -gt 180 ]; then echo "Heartbeat stale, restarting ${TG_SERVICE_NAME}"; systemctl --user restart ${TG_SERVICE_NAME}.service; fi'
+ExecStart=/bin/bash -c 'systemctl --user is-active --quiet ${TG_SERVICE_NAME}.service || exit 0; f=/tmp/${TG_SERVICE_NAME}.heartbeat; if [ ! -f "\$f" ] || [ \$(( \$(date +%%s) - \$(stat -c %%Y "\$f") )) -gt 180 ]; then echo "Heartbeat stale, restarting ${TG_SERVICE_NAME}"; systemctl --user restart ${TG_SERVICE_NAME}.service; fi'
 WDSERVICEEOF
 
 cat > "$SYSTEMD_DIR/${TG_SERVICE_NAME}-watchdog.timer" << WDTIMEREOF
