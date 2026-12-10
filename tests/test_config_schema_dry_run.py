@@ -176,7 +176,7 @@ def test_schema_defaults_and_lanes(env, capsys):
     assert keys["currency"]["choices"] == list(dd.CURRENCIES)
     assert keys["purge_days"] == {**keys["purge_days"], "min": 1, "max": 30, "clamps": True}
     assert keys["events_url"]["restart"] == "live" and not keys["events_url"]["lane_overridable"]
-    assert "api_key" not in keys and "custom_rules_text" not in keys
+    assert "api_key" not in keys and keys["custom_rules_text"]["format"] == "rules"
     assert doc["lanes"] == {"count": {"min": 1, "max": dd.lanes_max(_CONFIG)},
                             "split": {"choices": ["none", "budget", "bet", "both"]},
                             "override_lanes": {"min": 1, "max": dd.LANE_ID_MAX},
