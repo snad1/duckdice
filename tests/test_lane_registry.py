@@ -205,22 +205,26 @@ def test_a_reload_takes_the_new_lane_count(config):
     assert go.state.lanes_count == 4
 
 
-def test_an_older_casino_shared_is_named_instead_of_a_traceback(tmp_path):
+@pytest.mark.parametrize("older", ["older helper", "no session_box"])
+def test_an_older_casino_shared_is_named_instead_of_a_traceback(tmp_path, older):
     import shutil
     import subprocess
 
     from shared.core import lanes
     real = os.path.dirname(os.path.dirname(lanes.__file__))
     shutil.copytree(real, tmp_path / "shared", ignore=shutil.ignore_patterns("tests", ".*"))
-    with open(tmp_path / "shared" / "core" / "lanes.py", "a") as f:
-        f.write("\ndel account_lanes\n")
+    if older == "no session_box":
+        os.remove(tmp_path / "shared" / "core" / "session_box.py")
+    else:
+        with open(tmp_path / "shared" / "core" / "lanes.py", "a") as f:
+            f.write("\ndel account_lanes\n")
     bot = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "duckdice.py")
     env = {**os.environ, "PYTHONPATH": f"{tmp_path}{os.pathsep}{os.path.dirname(bot)}",
            "APP_ENV": "testing", "HOME": str(tmp_path)}
     r = subprocess.run([sys.executable, bot, "--help"], cwd=str(tmp_path), env=env,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 1
-    assert r.stderr.strip() == "casino-shared 0.20.0 or newer is needed: run duckctl update"
+    assert r.stderr.strip() == "casino-shared 0.21.0 or newer is needed: run duckctl update"
 
 
 

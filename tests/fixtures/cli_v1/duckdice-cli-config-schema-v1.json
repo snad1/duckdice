@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "duckdice-cli-config-schema-v1.json",
   "title": "duckdice.py --config-schema",
-  "description": "Every key duckdice.py --config-set accepts, built from the tables config-set validates with. min/max with clamps=true are clamped, not refused; off_allowed keys accept off/none/0. Lane overrides are written laneK.key=value for K in lanes.override_lanes, or laneK.key=default (any of lanes.unset_values) to drop one. Same shape as wolfbet-cli-config-schema-v1 except: duckdice' keys (dice only, so no game or dice rule); no custom rules key, so no rule_options, max_length or rules format.",
+  "description": "Every key duckdice.py --config-set accepts, built from the tables config-set validates with. min/max with clamps=true are clamped, not refused; off_allowed keys accept off/none/0. Lane overrides are written laneK.key=value for K in lanes.override_lanes, or laneK.key=default (any of lanes.unset_values) to drop one. Same shape as wolfbet-cli-config-schema-v1 except: duckdice' keys (dice only, so no game; rule is the dice direction).",
   "type": "object",
   "required": [
     "v",
@@ -62,8 +62,128 @@
             "enum": [
               "N:X",
               "url",
+              "rules",
               "vault_id"
             ]
+          },
+          "max_length": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string",
+            "description": "Plain field name for the Config page."
+          },
+          "group": {
+            "type": "string",
+            "description": "Config page section; keys come in section order."
+          },
+          "choice_labels": {
+            "type": "object",
+            "description": "Readable name of each choice, keyed by the value that is saved.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "rule_options": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "cond_types",
+              "seq_modes",
+              "seq_triggers",
+              "profit_fields",
+              "bet_fields",
+              "ops",
+              "actions"
+            ],
+            "properties": {
+              "cond_types": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "seq_modes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "key",
+                    "label"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "seq_triggers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "profit_fields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "bet_fields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "ops": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "key",
+                    "label"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "key",
+                    "label",
+                    "value"
+                  ],
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
           },
           "schemes": {
             "type": "array",
@@ -93,14 +213,6 @@
           },
           "help": {
             "type": "string"
-          },
-          "title": {
-            "type": "string",
-            "description": "Plain field name for the Config page."
-          },
-          "group": {
-            "type": "string",
-            "description": "Config page section; keys come in section order."
           }
         },
         "additionalProperties": false
