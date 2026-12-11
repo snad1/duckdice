@@ -213,7 +213,7 @@ LOG_DIR      = os.environ.get("DUCKDICE_LOG_DIR",      os.path.expanduser("~/.du
 DRAIN_PATH   = os.environ.get("DUCKDICE_DRAIN_PATH", os.path.expanduser("~/.duckdice_autobot.drain"))
 PAUSE_PATH   = os.environ.get("DUCKDICE_PAUSE_PATH", os.path.expanduser("~/.duckdice_autobot.paused"))
 CTL_PATH     = os.environ.get("DUCKDICE_DUCKCTL", os.path.expanduser("~/.local/bin/duckctl"))
-VERSION      = "1.27.0"
+VERSION      = "1.27.1"
 APP_ENV      = os.environ.get("APP_ENV", "production")
 
 # ── Daily rotating logger ──
@@ -1023,6 +1023,7 @@ class BotState:
         self.max_backoff     = 30.0    # cap for exponential backoff
         self.consecutive_errors = 0
         self._insufficient_balance = False
+        self.refused_run = 0  # bets DuckDice refused in a row (see REFUSED_STOP)
 
         # ── rate limiting (no headers from DuckDice: Cloudflare-based) ──
         self.rate_limit      = 0
@@ -2029,6 +2030,38 @@ def api_get_user_info():
     r.raise_for_status()
     return r.json()
 
+# A bet DuckDice answers but refuses (amount, game rules) is refused again on every retry;
+# after this many in a row the lane stops and shows why instead of retrying forever.
+REFUSED_STOP = 5
+
+
+def _refuse(amount: float, message: str) -> None:
+    """Record a bet DuckDice refused, naming the amount sent. Caller holds state.lock."""
+    state.last_error = (f"DuckDice refused the bet ({amount:.8f} {state.currency.upper()}): "
+                        f"{str(message).strip().rstrip('.')[:120]}")
+    state.refused_run += 1
+
+
+def _error_message(r) -> str:
+    """The message in an error reply's JSON body, else its text."""
+    try:
+        body = r.json()
+    except ValueError:
+        return (r.text or "")[:120]
+    if isinstance(body, dict):
+        value = body.get("error") or body.get("message")
+        if isinstance(value, dict):
+            value = value.get("message")
+        if value:
+            return str(value)
+    return str(body)[:120]
+
+
+def _refused_out() -> bool:
+    """True when the run of refusals says to stop the lane."""
+    return state.refused_run >= REFUSED_STOP
+
+
 def api_place_bet(amount: float) -> dict | None:
     payload = {
         "symbol":  state.currency.upper(),
@@ -2055,8 +2088,10 @@ def api_place_bet(amount: float) -> dict | None:
                         state.last_error = "Insufficient balance"
                         state._insufficient_balance = True
                     return None
+                logger.error("Bet refused (%.8f %s): %s", amount, state.currency,
+                             _redact(str(err_msg)[:200]))
                 with state.lock:
-                    state.last_error = _redact(f"API error: {str(err_msg)[:120]}")
+                    _refuse(amount, _redact(str(err_msg)))
                 return None
             bet = data.get("bet", {})
             user = data.get("user", {})
@@ -2129,7 +2164,10 @@ def api_place_bet(amount: float) -> dict | None:
             logger.error("HTTP %d  response=%s  payload=%s",
                          r.status_code, body, json.dumps(payload))
             with state.lock:
-                state.last_error = _redact(f"HTTP {r.status_code}: {r.text[:120]}")
+                if r.status_code == 400:
+                    _refuse(amount, _redact(_error_message(r)))
+                else:
+                    state.last_error = _redact(f"HTTP {r.status_code}: {r.text[:120]}")
     except requests.exceptions.Timeout:
         logger.warning("REQUEST TIMEOUT on bet #%d", state.total_bets + 1)
         with state.lock:
@@ -2634,6 +2672,11 @@ def betting_loop():
                 state.status = "STOPPED: Insufficient balance"
                 _db_save_session()
                 break
+            if _refused_out():
+                state.running = False
+                state.status = f"STOPPED: {state.last_error}"
+                _db_save_session()
+                break
             # exponential backoff on consecutive errors
             with state.lock:
                 state.consecutive_errors += 1
@@ -2657,6 +2700,7 @@ def betting_loop():
         with state.lock:
             # reset backoff on success
             state.consecutive_errors = 0
+            state.refused_run = 0
             state.backoff_delay      = 1.0
 
             _record_bet_outcome(bet_state, amount_used, raw_profit, new_balance)
